@@ -44,6 +44,8 @@ static struct {
     char host[MUSE_HOST_MAX + 1];
     char vm[MUSE_VM_MAX + 1];
     char token[MUSE_TOKEN_MAX + 1];
+    char azure_key[MUSE_AZURE_KEY_MAX + 1];
+    char azure_region[MUSE_AZURE_REGION_MAX + 1];
 } s = {
     .volume = CONFIG_MUSE_DEFAULT_VOLUME,
     .speaker_on = true,
@@ -132,13 +134,16 @@ esp_err_t muse_settings_init(void)
     load_str("host", s.host, sizeof(s.host));
     load_str("vm", s.vm, sizeof(s.vm));
     load_str("token", s.token, sizeof(s.token));
+    load_str("azure_key", s.azure_key, sizeof(s.azure_key));
+    load_str("azure_region", s.azure_region, sizeof(s.azure_region));
 
     s.volume = clampi(s.volume, 0, 100);
     s.mic_gain = clampi(s.mic_gain, 0, MUSE_MIC_GAIN_MAX);
     s.brightness = clampi(s.brightness, 10, 100);
-    ESP_LOGI(TAG, "vol %d%s, mic %d dB, bright %d, sleep %ds, wifi %s (%s), ble %s, muse %s",
+    ESP_LOGI(TAG, "vol %d%s, mic %d dB, bright %d, sleep %ds, wifi %s (%s), ble %s, muse %s, azure %s",
              s.volume, s.speaker_on ? "" : " (speaker off)", s.mic_gain, s.brightness, s.sleep_s, s.wifi_on ? "on" : "off",
-             "network saved by Link", s.ble_on ? "on" : "off", s.token[0] ? "token set" : "no token");
+             "network saved by Link", s.ble_on ? "on" : "off", s.token[0] ? "token set" : "no token",
+             s.azure_key[0] && s.azure_region[0] ? "configured" : "not configured");
     return ESP_OK;
 }
 
@@ -189,6 +194,23 @@ size_t muse_settings_hatch_token_len(void)
     size_t n;
     LOCKED(n = strlen(s.token));
     return n;
+}
+
+void muse_settings_azure_key(char out[MUSE_AZURE_KEY_MAX + 1])
+{
+    LOCKED(strlcpy(out, s.azure_key, MUSE_AZURE_KEY_MAX + 1));
+}
+
+void muse_settings_azure_region(char out[MUSE_AZURE_REGION_MAX + 1])
+{
+    LOCKED(strlcpy(out, s.azure_region, MUSE_AZURE_REGION_MAX + 1));
+}
+
+bool muse_settings_azure_ready(void)
+{
+    bool ready;
+    LOCKED(ready = s.azure_key[0] && s.azure_region[0]);
+    return ready;
 }
 
 void muse_settings_set_volume(int pct)
@@ -294,4 +316,38 @@ esp_err_t muse_settings_set_hatch_token(const char *token, bool append)
         notify(MUSE_SETTING_HATCH);
     }
     return err;
+}
+
+esp_err_t muse_settings_set_azure_key(const char *key)
+{
+    key = key ? key : "";
+    size_t len = strnlen(key, MUSE_AZURE_KEY_MAX + 1);
+    if (len > MUSE_AZURE_KEY_MAX || strpbrk(key, "\r\n")) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    LOCKED({
+        strlcpy(s.azure_key, key, sizeof(s.azure_key));
+        save_str("azure_key", s.azure_key);
+    });
+    return ESP_OK;
+}
+
+esp_err_t muse_settings_set_azure_region(const char *region)
+{
+    region = region ? region : "";
+    size_t len = strnlen(region, MUSE_AZURE_REGION_MAX + 1);
+    if (len > MUSE_AZURE_REGION_MAX) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    for (const char *p = region; *p; p++) {
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z')
+              || (*p >= '0' && *p <= '9') || *p == '-')) {
+            return ESP_ERR_INVALID_ARG;
+        }
+    }
+    LOCKED({
+        strlcpy(s.azure_region, region, sizeof(s.azure_region));
+        save_str("azure_region", s.azure_region);
+    });
+    return ESP_OK;
 }

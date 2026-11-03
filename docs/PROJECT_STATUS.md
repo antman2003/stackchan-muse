@@ -8,9 +8,9 @@ Conversation UX Foundation
 
 ## Current milestone
 
-**READY TO START**
+**DEFERRED**
 
-M3 — TTS architecture evaluation
+M8 — encrypt the Azure key in NVS. Deferred until the later phases are stable. The plaintext key stays on this ESP32. Someone without the board does not get it, and `git push` does not upload the key, region, Wi-Fi credentials, or NVS. The rest of the Conversation UX Foundation is done.
 
 M1 — PASSED. T0–T7 are on the existing chat turn. T7 in firmware is a playback-write proxy, not physical audible onset.
 
@@ -18,13 +18,22 @@ M2 — PASSED. The pre-change Chinese T1→T2 median was about 18.6 s. After the
 
 Latency follow-up — COMPLETE. Client work after the note is closed is tens of milliseconds. The remaining multi-second wait is server-side from the client’s perspective. Further client latency optimization is paused. The pause is because that wait is outside current client control, not because the latency target is already met.
 
-M3 implementation has not started. Xiaole is still the temporary speaker.
+M3 — PASSED. ADR-018 selects Azure Speech standard Neural for the first cloud
+TTS prototype, Google Chirp 3 HD as the next provider to evaluate, and Qwen
+realtime TTS as the third choice. This order does not implement runtime
+multi-provider failover.
+
+M4 — PASSED 2026-11-03. Mixed Chinese and English captions use the 20 px basic-CJK font. The one-line ticker enters from the right, clips by real glyph width at the left edge, and keeps moving off that edge after speech. A new sentence does not replace the previous line.
+
+M5 — PASSED 2026-11-03 as a home prototype. Azure raw 16 kHz PCM plays through the onboard path. The user accepted the voice. Captions follow played-sample progress, not Azure word boundaries; that limit is accepted. ADR-019 records the NVS key and the PCM format. Xiaole is no longer in the product build. A T4–T7 table was not taken.
+
+M7 — PASSED 2026-11-03 by watching one turn. Captions stay with playback and show before speech. Hold and release faces were already distinct. The speaking mouth was the same circle as listening; it is now a wider opening that grows with level. No new T0–T7 log was taken.
 
 ## Overall status
 
-READY FOR M3
+M8 DEFERRED
 
-M3 has not started.
+M6 is accepted with its limit: the Muse text wait was not shortened. M8 stays deferred. The plaintext Azure key on this ESP32 is an accepted physical risk.
 
 ## Last known-good product commit
 
@@ -44,13 +53,13 @@ These behaviors are the known-good checklist. "Working" here means the behavior 
 | Display | yes | yes, for bringing up the UI |
 | Custom avatar | yes | no — not the final expressive face |
 | Touch hold-to-talk | yes | yes, as the current talk control |
-| Local xiaole speech | yes | no — prototype only |
+| Azure Speech playback | yes | prototype — user accepted the voice; latency table not taken |
+| Chinese/English captions | yes | prototype — playback-proportional scrolling, not word timing |
 
 ## Current product gaps
 
-- Natural high-quality TTS
-- Conversation latency
-- Chinese and English conversation display
+- Conversation latency on the Azure path
+- Word-level caption timing (not required; proportional playback mapping is accepted)
 - Continuous conversation
 - Wake word
 - Electronic-pet sensor reactions
@@ -63,7 +72,7 @@ These behaviors are the known-good checklist. "Working" here means the behavior 
 
 ## Active architecture questions
 
-- What architecture should replace the current xiaole TTS prototype?
+- Closed for this prototype: Azure Speech, ADR-018 and ADR-019. Google and Qwen stay later options, not a second client.
 - Which server stage fills the post-accept first-text floor and the voice-note long tail? Client polling, the JSON parser, and xiaole are not that wait. Further client latency work is deferred.
 - What should the safe motion API look like?
 - Which demonstrated StackChan + Muse implementation should be the sound-source-localization reference?
@@ -211,7 +220,7 @@ Recorded as ADR-017. Hearing an interruption and cancelling the action remain se
 
 ## Next action
 
-Start M3 — TTS architecture evaluation when asked. Implementation has not started. Latency optimization stays paused.
+M8 stays deferred until the later phases are stable. Do not enable NVS encryption on this board unless asked again. The next product work is Phase 2 when that phase is chosen.
 
 ## Blockers
 
@@ -225,8 +234,9 @@ None.
 - Display
 - Avatar
 - Hold-to-talk
-- Existing speech prototype
+- Azure Chinese and English speech
+- Scrolling captions
 
 ## Last updated
 
-2026-10-13. M1 PASSED. M2 PASSED. Latency follow-up COMPLETE. Current milestone is M3, status READY TO START. M3 implementation has not started.
+2026-11-03. M7 PASSED by one watched turn. M8 is deferred until the later phases are stable. The plaintext Azure key on this ESP32 is an accepted physical risk. Word-boundary timing stays out of scope.

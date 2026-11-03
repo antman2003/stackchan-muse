@@ -43,6 +43,7 @@
 #include "muse_settings.h"
 #include "muse_settings_ui.h"
 #include "muse_state.h"
+#include "muse_text.h"
 #include "muse_wifi.h"
 #if CONFIG_MUSE_WATCHER_CAMERA
 #include "boards/watcher_camera.h"
@@ -576,6 +577,10 @@ static const lv_font_t *font_pick(const lv_font_t *full, const lv_font_t *compac
     return s_small ? compact : full;
 }
 
+#if CONFIG_MUSE_BOARD_M5STACK_CORES3
+LV_FONT_DECLARE(muse_font_cjk_20)
+#endif
+
 static lv_obj_t *make_label(lv_obj_t *parent, const lv_font_t *font, uint32_t color)
 {
     lv_obj_t *l = lv_label_create(parent);
@@ -1010,6 +1015,12 @@ static void build_screen(void)
         lv_label_set_long_mode(s_caption_lbl, LV_LABEL_LONG_MODE_DOTS);
         /* Touch screens need the caption above the navigation dots too. */
         lv_obj_align(s_caption_lbl, LV_ALIGN_BOTTOM_MID, 0, (s_tall || s_tv) ? -30 : -3);
+#if CONFIG_MUSE_BOARD_M5STACK_CORES3
+        int cjk_cell = lv_font_get_glyph_width(&muse_font_cjk_20, 0x4E2D, 0);
+        if (cjk_cell > 0) {
+            muse_state_set_cjk_page(s_w / cjk_cell, 1);
+        }
+#endif
 
         s_bar = lv_obj_create(face);
         lv_obj_remove_style_all(s_bar);
@@ -1512,6 +1523,16 @@ static void update_status(muse_mode_t mode, float now)
     }
     if (fresh) {
         lv_obj_t *lbl = answer >= 0 ? s_reply_lbl : s_caption_lbl;
+#if CONFIG_MUSE_BOARD_M5STACK_CORES3
+        if (s_small) {
+            bool cjk = muse_text_has_cjk(caption);
+            const lv_font_t *font = cjk ? &muse_font_cjk_20 : &lv_font_unscii_8;
+            lv_obj_set_style_text_font(lbl, font, 0);
+            lv_obj_set_style_text_align(lbl, cjk ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_set_height(lbl, cjk ? lv_font_get_line_height(font) + 4 : 2 * 8 + 2 + 4);
+            lv_label_set_long_mode(lbl, cjk ? LV_LABEL_LONG_MODE_CLIP : LV_LABEL_LONG_MODE_DOTS);
+        }
+#endif
         lv_label_set_text(lbl, caption);
         lv_obj_set_flag(lbl, LV_OBJ_FLAG_HIDDEN, !caption[0]);
         if (s_reply_lbl) {

@@ -13,18 +13,17 @@
 # limitations under the License.
 
 # Name,    Type, SubType, Offset,   Size,    Flags
-# Boards with the full UI (16 MB+ flash). Same geometry rules as partitions.csv: the table
-# sits at 0x10000 and the app slots are dual-OTA with rollback. Link plus the
-# UI, audio and Hatch client needs more than 2 MB per slot, and NVS also
-# holds Muse settings and BLE bonds, so both are larger. prod_data/prod_bak
-# follow the app slots; these boards have no factory product parameters.
+# Boards with the full UI and 16 MB+ flash. The table sits at 0x10000 and the
+# app slots are dual-OTA with rollback. NVS and OTA metadata keep their old
+# offsets so pairing and Wi-Fi survive a full USB reflash. Moving ota_1 and the
+# product-data rows makes this layout a reflash boundary; an app-only OTA does
+# not update the partition table.
 nvs,       data, nvs,     0x11000,  0xC000,
 otadata,   data, ota,     0x1D000,  0x2000,
 phy_init,  data, phy,     0x1F000,  0x1000,
-ota_0,     app,  ota_0,   0x20000,  4M,
-ota_1,     app,  ota_1,   0x420000, 4M,
-prod_data, data, 0x40,    0x820000, 0x1000,
-prod_bak,  data, 0x41,    0x821000, 0x1000,
-# Chinese voice (Espressif xiaole, 2.8 MB). Read in place; not part of the app.
-# Starts where the old table ended, so nvs and both app slots stay put.
-voice_data, data, 0xfe,   0x822000, 0x300000,
+ota_0,     app,  ota_0,   0x20000,  6M,
+ota_1,     app,  ota_1,   0x620000, 6M,
+prod_data, data, 0x40,    0xC20000, 0x1000,
+prod_bak,  data, 0x41,    0xC21000, 0x1000,
+# Reserved raw data space for future fonts, models, or other versioned assets.
+assets,    data, 0x42,    0xC22000, 0x3DE000,

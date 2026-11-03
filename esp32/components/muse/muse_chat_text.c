@@ -99,7 +99,8 @@ void muse_hatch_tail_words(const char *src, char *out, size_t cap)
 /*
  * The next line of `text` wrapped to `cols` characters as the caption shows
  * them (an ellipsis as three dots, muse_text.h), splitting only words longer
- * than a line.
+ * than a line. CJK has no spaces: it breaks between characters, but never
+ * before closing punctuation.
  */
 static bool next_line(const char **text, int cols, const char **start, size_t *len)
 {
@@ -107,21 +108,33 @@ static bool next_line(const char **text, int cols, const char **start, size_t *l
     while (*p == ' ' || *p == '\n') {
         p++;
     }
-    const char *end = p, *brk = NULL;
+    const char *end = p, *brk = NULL, *movable = NULL;
     int n = 0;
+    muse_text_cjk_t prev = MUSE_TEXT_NOT_CJK;
     while (*end && *end != '\n') {
         size_t bytes;
         char shown[4];
         int w = muse_text_ascii(end, &bytes, shown);
         w = w < 0 ? 1 : w;
+        muse_text_cjk_t cjk = muse_text_cjk(end);
+        bool cjk_break = n && cjk != MUSE_TEXT_CJK_CLOSE && (cjk || prev);
         if (n + w > cols && n) {
+            if (cjk_break) {
+                brk = end;
+            } else if (cjk == MUSE_TEXT_CJK_CLOSE && !brk) {
+                brk = movable;   /* a full word: its last character goes with the punctuation */
+            }
             break;
         }
-        if (*end == ' ') {
+        if (n && cjk != MUSE_TEXT_CJK_CLOSE) {
+            movable = end;
+        }
+        if (*end == ' ' || cjk_break) {
             brk = end;
         }
         n += w;
         end += bytes;
+        prev = cjk;
     }
     if (*end && *end != ' ' && *end != '\n' && brk) {
         end = brk;   /* don't split a word */
@@ -132,6 +145,76 @@ static bool next_line(const char **text, int cols, const char **start, size_t *l
     return end != p;
 }
 
+/* A one-line CJK display is a ticker. Show only text reached so far and keep
+ * its tail on screen: the first glyph enters at the right, then older glyphs
+ * move left as each new glyph arrives. */
+static bool ticker_at(const char *text, size_t at, int cols, char *out, size_t cap)
+{
+    const char *end = text;
+    int width = 0;
+    const char *p = text;
+    while (*p) {
+        size_t bytes;
+        char shown[4];
+        int w = muse_text_ascii(p, &bytes, shown);
+        w = w < 0 ? 1 : w;
+        end = p + bytes;
+        if (*p != '\n' && *p != '\r') {
+            width += w;
+        }
+        if ((size_t)(end - text) > at) {
+            break;
+        }
+        p += bytes;
+    }
+    const char *start = text;
+#if CONFIG_MUSE_BOARD_M5STACK_CORES3
+    /*
+     * The CoreS3 label is right-aligned and clips at the screen edge. Keep the
+     * reached text here so LVGL can crop it by real glyph pixels (including a
+     * partly visible first glyph), rather than guessing from character cells.
+     * Retain a UTF-8-safe tail if the caller's buffer is unusually small.
+     */
+    (void)cols;
+    (void)width;
+    while ((size_t)(end - start) >= cap && start < end) {
+        size_t bytes;
+        char shown[4];
+        (void)muse_text_ascii(start, &bytes, shown);
+        start += bytes;
+    }
+#else
+    while (width > cols && start < end) {
+        size_t bytes;
+        char shown[4];
+        int w = muse_text_ascii(start, &bytes, shown);
+        w = w < 0 ? 1 : w;
+        if (*start != '\n' && *start != '\r') {
+            width -= w;
+        }
+        start += bytes;
+    }
+#endif
+    /* Newlines must not start a fresh window: copy as one line so the previous
+     * sentence stays until later glyphs push it off the left edge. */
+    size_t o = 0;
+    for (const char *q = start; q < end && o + 1 < cap;) {
+        size_t bytes;
+        char shown[4];
+        (void)muse_text_ascii(q, &bytes, shown);
+        if (*q != '\n' && *q != '\r') {
+            if (o + bytes >= cap) {
+                break;
+            }
+            memcpy(out + o, q, bytes);
+            o += bytes;
+        }
+        q += bytes;
+    }
+    out[o] = '\0';
+    return o > 0;
+}
+
 /*
  * Wraps `text` to the screen's page (muse_state_page) and puts the page holding
  * byte `at` in `out`. Pages overlap by a line: a page's last line starts the
@@ -140,7 +223,11 @@ static bool next_line(const char **text, int cols, const char **start, size_t *l
 bool muse_hatch_caption_at(const char *text, size_t at, char *out, size_t cap)
 {
     int cols, lines;
-    muse_state_page(&cols, &lines);
+    bool cjk = muse_text_has_cjk(text);
+    muse_state_page(cjk, &cols, &lines);
+    if (cjk && lines == 1) {
+        return ticker_at(text, at, cols, out, cap);
+    }
     const char *p = text, *start;
     size_t len;
     int line = -1, n = 0;

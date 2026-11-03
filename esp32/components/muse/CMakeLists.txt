@@ -46,6 +46,9 @@ if(CONFIG_MUSE_ENABLED)
     if(CONFIG_MUSE_HATCH)
         list(APPEND srcs "muse_chat.c" "muse_account_api.c" "muse_chat_session.cpp" "muse_speak.c")
         list(APPEND embed "test_reply.mp3")   # muse_hatch_mp3_selftest
+        list(APPEND embed
+            "hold/hold_00.pcm" "hold/hold_01.pcm" "hold/hold_02.pcm" "hold/hold_03.pcm"
+            "hold/hold_04.pcm" "hold/hold_05.pcm" "hold/hold_06.pcm" "hold/hold_07.pcm")
     else()
         list(APPEND srcs "muse_chat_link.c")   # text replies over Link's session
     endif()
@@ -83,7 +86,7 @@ if(CONFIG_MUSE_ENABLED)
     elseif(CONFIG_MUSE_BOARD_M5STACK_STOPWATCH)
         list(APPEND srcs "boards/board_m5stack_stopwatch.c" "boards/muse_lcd_bands.c")
     elseif(CONFIG_MUSE_BOARD_M5STACK_CORES3)
-        list(APPEND srcs "boards/board_m5stack_cores3.c")
+        list(APPEND srcs "boards/board_m5stack_cores3.c" "muse_font_cjk_20.c")
     endif()
 elseif(CONFIG_HOMEHUB_VOICE)
     # The Voice PE board uses just the Hatch voice session; the project's main/
@@ -109,16 +112,6 @@ idf_component_register(
     PRIV_REQUIRES ${muse_priv_requires}
 )
 
-if(CONFIG_MUSE_BOARD_M5STACK_CORES3)
-    # Espressif esp-tts, Apache-2.0. Sits next to this SDK, under stack_chan_muse.
-    # The voice file is flashed separately.
-    set(ESP_TTS_DIR "${CMAKE_CURRENT_LIST_DIR}/../../../../esp-tts")
-    target_include_directories(${COMPONENT_LIB} PRIVATE "${ESP_TTS_DIR}/include")
-    target_link_libraries(${COMPONENT_LIB} PUBLIC
-        "${ESP_TTS_DIR}/libesp_tts_chinese.a"
-        "${ESP_TTS_DIR}/libvoice_set_xiaole.a")
-endif()
-
 if(CONFIG_MUSE_ENABLED)
     # LVGL spins forever on a failed assert unless LV_ASSERT_HANDLER is set,
     # which its Kconfig can't do. Abort, so the panic handler prints a backtrace
@@ -127,4 +120,8 @@ if(CONFIG_MUSE_ENABLED)
     target_compile_definitions(${lvgl_lib} PUBLIC
         "LV_ASSERT_HANDLER_INCLUDE=<stdlib.h>"
         "LV_ASSERT_HANDLER=abort()\;")
+    if(CONFIG_MUSE_BOARD_M5STACK_CORES3)
+        # The full 20 px CJK bitmap needs offsets wider than LVGL's default 20 bits.
+        target_compile_definitions(${lvgl_lib} PUBLIC "LV_FONT_FMT_TXT_LARGE=1")
+    endif()
 endif()

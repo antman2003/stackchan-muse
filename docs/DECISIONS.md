@@ -295,3 +295,91 @@ Why: The ideal companion accepts a correction mid-task. The first session loop s
 Consequences: Target UX and the early exception are both accepted. No cancellation module is created.
 
 Revisit when: The session loop exists and concurrent listening during working is either measured safe or measured unsafe.
+
+## ADR-018 — Use Azure Speech first for the cloud TTS prototype
+
+Status: ACCEPTED
+
+Date: 2026-10-18
+
+Context: The on-device xiaole path starts PCM quickly but has mechanical
+Chinese-only speech. M3 compared managed and self-hosted TTS paths for natural
+Chinese and English, latency, cost, credential exposure, and integration with
+the existing playback pipeline.
+
+Decision: M5 will prototype an Azure Speech standard Neural voice first. Google
+Chirp 3 HD is the next provider to evaluate if Azure does not meet the measured
+quality, latency, or reliability bar. Qwen realtime TTS is the third choice.
+This is an evaluation order, not a requirement to implement automatic runtime
+failover or three provider clients. Keep the xiaole path restorable until the
+replacement is proven.
+
+"Restorable" is a development rollback requirement, not a product requirement
+to ship two TTS engines or perform automatic runtime fallback. After the Azure
+path is proven, remove xiaole, the esp-tts link, and the `voice_data` partition
+from the product build. A cloud-TTS failure then degrades to the available reply
+text rather than retaining xiaole in production firmware.
+
+The first Azure prototype will request streaming 16 kHz, 32 kbps mono MP3 so it
+can reuse the existing MP3 decoder, resampler, reply buffer, playback, and
+caption shape. This is an integration-risk choice, not a claim that MP3 has
+lower first-audio latency than PCM. Azure streaming raw 16 kHz mono PCM remains
+the first A/B alternative if the measured MP3 path is not acceptable.
+
+A long-lived provider key must not be compiled into the firmware or stored on
+the robot as the product credential design. Before the Azure prototype, choose
+a short-lived-token or proxy path that does not require a permanently running
+user PC.
+
+Why: Azure has a recurring 0.5-million-character F0 allowance with a hard
+quota, US regions, Mandarin and English Neural voices, and 16 kHz MP3 output
+that can reuse the existing decoder shape. Azure also supports streaming raw
+PCM, so the provider choice does not lock the firmware permanently to MP3.
+Google offers a larger free allowance and may have a small general-quality
+advantage, but Chirp streaming does not return MP3; its streaming choices
+include PCM and Opus. Qwen realtime supports streaming PCM, MP3, Opus, and WAV,
+but adds a longer US network path and a separate credential service.
+
+Consequences: This decision improves the target voice quality and adds English
+speech; it does not reduce the dominant Muse T1-to-T2 wait. Existing measured
+T3-to-T4 is about 4 ms and is not the target. Cloud synthesis adds network and
+service work to T4-to-T5, whose xiaole baseline was about 43–89 ms, so M5 must
+measure that gap rather than assume the replacement is faster. M5 will also log
+the first provider audio byte, splitting that gap into request-to-first-byte
+and first-byte-to-first-PCM. The split distinguishes cloud/network delay from
+client buffering and MP3 decode delay. T5-to-T7 stays on the existing playback
+path where possible. True audible T7 still requires external measurement;
+firmware T7 remains a playback-write proxy.
+
+Options not selected for M5: MiniMax (less favorable free/credential path for
+this US deployment), OpenAI TTS (higher estimated operating cost and no
+comparable recurring free allowance), and self-hosted CosyVoice (no always-on
+user computer or GPU host). Muse-native speech is unavailable on the current
+Gadget interface.
+
+Reference use: `references/Muse-charm-mosaico/projects/muse_companion/main/companion_tts.c`
+and `references/StackChan-Muse/firmware/esp32/components/muse/muse_tts.c` were
+inspected for cloud-TTS worker, streaming, cancel, and playback concepts. No
+code was copied. Both files carry Apache-2.0 headers.
+
+Revisit when: Azure fails the M5 Chinese/English quality check, its measured
+T4-to-T5 or reliability is unacceptable, its free tier changes materially, or
+the credential path cannot be made safe without an always-on user PC.
+
+The M5 implementation diverged from the MP3 and token-broker parts of this ADR. Those choices are ADR-019. The provider order stands.
+
+## ADR-019 — Home Azure prototype stores the key in NVS and plays raw PCM
+
+Status: ACCEPTED
+
+Date: 2026-11-03
+
+Context: ADR-018 required a short-lived token or proxy before any long-lived key lived on the robot, and it started with 16 kHz MP3 so the existing decoder could be reused. For home use, a token broker was more machinery than the prototype needed. The onboard speech hook already consumes 16 kHz PCM.
+
+Decision: Provision `azure_key` and `azure_region` into NVS namespace `muse` from a local secret file. Do not compile or log the key. Request `raw-16khz-16bit-mono-pcm` from `https://{region}.tts.speech.microsoft.com/cognitiveservices/v1`. Speak Chinese with `zh-CN-XiaoxiaoNeural` and English with `en-US-JennyNeural`. Drive captions from played samples over utterance length. Do not require Azure word boundaries. Leave NVS encryption off until a later pass. Xiaole is already removed; a failed or unconfigured request shows text.
+
+Why: The device can speak with the computer off. PCM matches the speaker path without an MP3 decode step. The user accepted the voice and the proportional captions on 2026-11-03.
+
+Consequences: Physical access to this ESP32, or a dump of its flash, can read the unencrypted NVS key, region, Wi-Fi credentials, and pairing data. A person who does not have the board does not get that copy. `git push` does not upload those values: they are not compiled into the firmware, NVS is not a repository file, and the provisioning file lives outside the product repository. Normal app flashing keeps NVS; `erase-flash` clears it. Caption position can lead or lag at punctuation and mixed-language pauses. M6 measured the path and accepted that the wait was not shortened.
+
+Revisit when: The key needs to leave the device, or word-level captions become a requirement. NVS encryption remains Phase 1 M8, deferred on 2026-11-03 until the later phases are stable. The user accepts the physical risk of the plaintext key on this ESP32 until then.

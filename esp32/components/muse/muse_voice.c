@@ -23,6 +23,7 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/idf_additions.h"
 #include "freertos/task.h"
@@ -37,6 +38,7 @@
 #include "muse_mem.h"
 #include "muse_settings.h"
 #include "muse_state.h"
+#include "muse_text.h"
 #include "muse_wifi.h"
 
 static const char *TAG = "muse_voice";
@@ -351,6 +353,36 @@ static void go_idle(const char *caption);
  * Plays Hatch's reply as it arrives, with its text as the caption. Returns
  * true if interrupted by a new press. *delivered: the VM has the note.
  */
+/* Short PCM baked into flash. One plays if the reply is still silent after 2.5 s. */
+#define HOLD_AFTER_US 2500000
+#define HOLD_CLIPS 8
+
+#if CONFIG_MUSE_HATCH
+static const int16_t *hold_clip(int index, size_t *frames)
+{
+    extern const uint8_t h00_s[] asm("_binary_hold_00_pcm_start");
+    extern const uint8_t h00_e[] asm("_binary_hold_00_pcm_end");
+    extern const uint8_t h01_s[] asm("_binary_hold_01_pcm_start");
+    extern const uint8_t h01_e[] asm("_binary_hold_01_pcm_end");
+    extern const uint8_t h02_s[] asm("_binary_hold_02_pcm_start");
+    extern const uint8_t h02_e[] asm("_binary_hold_02_pcm_end");
+    extern const uint8_t h03_s[] asm("_binary_hold_03_pcm_start");
+    extern const uint8_t h03_e[] asm("_binary_hold_03_pcm_end");
+    extern const uint8_t h04_s[] asm("_binary_hold_04_pcm_start");
+    extern const uint8_t h04_e[] asm("_binary_hold_04_pcm_end");
+    extern const uint8_t h05_s[] asm("_binary_hold_05_pcm_start");
+    extern const uint8_t h05_e[] asm("_binary_hold_05_pcm_end");
+    extern const uint8_t h06_s[] asm("_binary_hold_06_pcm_start");
+    extern const uint8_t h06_e[] asm("_binary_hold_06_pcm_end");
+    extern const uint8_t h07_s[] asm("_binary_hold_07_pcm_start");
+    extern const uint8_t h07_e[] asm("_binary_hold_07_pcm_end");
+    static const uint8_t *const starts[] = { h00_s, h01_s, h02_s, h03_s, h04_s, h05_s, h06_s, h07_s };
+    static const uint8_t *const ends[] = { h00_e, h01_e, h02_e, h03_e, h04_e, h05_e, h06_e, h07_e };
+    *frames = (size_t)(ends[index] - starts[index]) / sizeof(int16_t);
+    return (const int16_t *)starts[index];
+}
+#endif
+
 static bool hatch_reply(bool *delivered)
 {
     muse_state_set_mode(MUSE_MODE_THINKING);
@@ -361,6 +393,9 @@ static bool hatch_reply(bool *delivered)
     static char page[MUSE_CAPTION_MAX];
     bool done = false, speaking = false, replied = false;
     size_t played = 0;
+    const int16_t *hold = NULL;
+    size_t hold_n = 0, hold_at = 0;
+    bool heard_en = false;
     int64_t t0 = esp_timer_get_time();
     *delivered = false;
     for (;;) {
@@ -368,6 +403,7 @@ static bool hatch_reply(bool *delivered)
         while ((ev = muse_hatch_turn_event(text, sizeof(text))) != MUSE_HATCH_EV_NONE) {
             switch (ev) {
             case MUSE_HATCH_EV_HEARD:
+                heard_en = text[0] && !muse_text_has_cjk(text);
                 if (!speaking && !replied) {
                     muse_state_set_caption("\"%s\"", text);
                 }
@@ -379,6 +415,9 @@ static bool hatch_reply(bool *delivered)
                 }
                 break;
             case MUSE_HATCH_EV_REPLY:
+                if (!hold) {
+                    heard_en = text[0] && !muse_text_has_cjk(text);
+                }
                 replied = *delivered = true;
                 /* Once speech starts, the caption follows it. The event only
                  * has room for the page's start; the page itself comes below. */
@@ -405,8 +444,10 @@ static bool hatch_reply(bool *delivered)
             muse_state_set_level(0);
             return true;
         }
-        size_t n = muse_hatch_turn_read(buf, MUSE_AUDIO_CHUNK, speaking || done ? 0 : 20);
+        size_t n = muse_hatch_turn_read(buf, MUSE_AUDIO_CHUNK,
+                                        speaking || done || (hold && hold_at < hold_n) ? 0 : 20);
         if (n) {
+            hold = NULL;   /* the reply takes the speaker */
             if (!speaking) {
                 speaking = true;
                 muse_state_set_mode(MUSE_MODE_SPEAKING);
@@ -431,16 +472,40 @@ static bool hatch_reply(bool *delivered)
                 muse_latency_mark(M1_T7_PROXY, "playback_write_done");
             }
             played += n;
-        } else if (done) {
-            break;
         } else if (speaking) {
-            /* Between messages: keep the speaker fed so it doesn't replay stale DMA. */
+            /* Between messages, and after the last one: keep the speaker fed so
+             * it doesn't replay stale DMA. After the audio is drained, keep
+             * advancing `played` so leftover caption can leave to the left. */
             muse_state_set_level(0);
             muse_audio_write(silence, MUSE_AUDIO_CHUNK);
+            if (muse_hatch_turn_drained()) {
+                played += MUSE_AUDIO_CHUNK;
+            }
+        } else if (done) {
+            break;
+        } else if (!hold && esp_timer_get_time() - t0 >= HOLD_AFTER_US) {
+#if CONFIG_MUSE_HATCH
+            /* Clips 0–5 and 7 are Xiaoxiao. Clip 6 is Jenny, matching an English reply. */
+            static const int zh_clips[] = { 0, 1, 2, 3, 4, 5, 7 };
+            int clip = heard_en ? 6 : zh_clips[esp_random() % (sizeof(zh_clips) / sizeof(zh_clips[0]))];
+            hold = hold_clip(clip, &hold_n);
+            hold_at = 0;
+            ESP_LOGI(TAG, "waiting phrase");
+#endif
+        }
+        if (!n && !speaking && hold && hold_at < hold_n) {
+            size_t chunk = hold_n - hold_at < MUSE_AUDIO_CHUNK ? hold_n - hold_at : MUSE_AUDIO_CHUNK;
+            muse_audio_write(hold + hold_at, chunk);
+            hold_at += chunk;
         }
         /* The page being said, or before the speech the reply's opening page. */
         if ((speaking || replied) && muse_hatch_turn_caption(played, page, sizeof(page))) {
             muse_state_set_caption("%s", page);
+        } else if (speaking && muse_hatch_turn_drained()) {
+            muse_state_set_caption("%s", "");
+            if (done) {
+                break;
+            }
         }
     }
     muse_state_set_level(0);

@@ -150,6 +150,10 @@ Which source wins, and how to attribute a copy, is in the workspace `WORKSPACE_S
 
 Phases follow product dependency. Conversation quality comes before the body. Do not start servo bring-up, speaker-direction porting, dance, or IMU reactions until Conversation UX Foundation is acceptable.
 
+M1–M7 define the current Conversation UX Foundation sprint only. They are not the full-project milestone list. Later phases stay at skeleton level until that phase becomes active. Each later phase is refined before implementation begins. Later milestones use phase-scoped IDs: `P2-M1`, `P3-M1`, and so on. Do not renumber M1–M7.
+
+`PROJECT_STATUS.md` tracks the active sprint, the active milestone, the next action, and blockers. It does not hold the future-phase list. When a later phase becomes active: review that phase's skeleton, refine the milestones, write exact measurable pass criteria, then copy only the active milestone into `PROJECT_STATUS.md`.
+
 ### Phase 0 — Stable baseline
 
 **Goal.** Keep the working Muse/CoreS3 system reproducible.
@@ -162,9 +166,113 @@ Phases follow product dependency. Conversation quality comes before the body. Do
 
 ### Phase 1 — Conversation UX
 
-Highest priority. Do not assume xiaole stays. This phase is one turn done well: latency, natural TTS, time-to-first-text, time-to-first-audio, and text/audio sync. Sprint milestones are below. Barge-in belongs with the session loop in Phase 3.
+Highest priority. Do not assume xiaole stays. This phase is one turn done well: latency, natural TTS, time-to-first-text, time-to-first-audio, and text/audio sync. M1–M7 are the detailed milestones for the currently active Conversation UX Foundation sprint. Barge-in belongs with the session loop in Phase 3.
 
 **References.** This tree, `references/Muse-charm-mosaico`, Muse upstream, and `VOICE_RESEARCH.md`.
+
+#### Current sprint — Conversation UX Foundation
+
+**Conversation UX Foundation.** Live status is `PROJECT_STATUS.md`. M1–M5 and M7 have passed. M6 is accepted with its limit: the wait was not shortened. M8 is deferred until the later phases are stable.
+
+M1–M8 below are this sprint only. They are not the milestones for Phases 2–7. Those phases use `P2-M1`, `P3-M1`, and the rest, and they stay skeletons until the phase is active.
+
+| ID | Milestone | Depends on |
+|---|---|---|
+| M1 | Latency instrumentation | Phase 0 baseline |
+| M2 | Baseline measurements on the current path | M1 |
+| M3 | TTS architecture evaluation | M1, plus `VOICE_RESEARCH.md`. Can overlap M2. |
+| M4 | Chinese/English display foundation | Font/layout work is independent. Final playback-synchronized captions require M5. |
+| M5 | High-quality TTS prototype | M3. Do not start by extending xiaole unless M3 selects it. |
+| M6 | Shorter time-to-first-audio | M5, measured with M1 |
+| M7 | Text and voice state together | M4 and M5 |
+| M8 | Encrypt the Azure key in NVS | M5. Deferred on 2026-11-03 until the later phases are stable. |
+
+M4 is in this sprint because readable text is part of conversation UX. Font
+and wrapping do not wait on TTS. The accepted caption follows played audio,
+not a separate wall clock. Word-boundary timing was not required.
+
+##### M1 — latency instrumentation
+
+- **Goal.** Log T0–T7 on one chat turn.
+- **User-visible behavior.** None, beyond unchanged talk and speech.
+- **References.** `muse_chat_session.cpp`, `muse_speak.c`, `VOICE_RESEARCH.md`.
+- **Files.** Existing chat and speak files. No new subsystem.
+- **Steps.** Timestamp the existing hooks. Print the eight marks on the serial log.
+- **Test.** One Chinese hold-to-talk turn. Confirm all eight marks appear in order.
+- **Pass.** A single turn produces T0–T7 with millisecond deltas.
+- **Regression.** Current-sprint checklist in [Validation strategy](#validation-strategy).
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
+##### M2 — baseline measurements
+
+- **Goal.** Record the current xiaole path, including turns over 10 seconds.
+- **User-visible behavior.** Same as today.
+- **References.** M1 log, `VOICE_RESEARCH.md`.
+- **Files.** None beyond the M1 logs.
+- **Steps.** Several Chinese turns and at least one English turn. Note which gap dominates.
+- **Test.** Save the serial timestamps. English must show whether T4–T7 are skipped because this path does not speak English.
+- **Pass.** A written baseline with per-gap times, not a single latency number.
+- **Result.** Latency investigation found that the dominant remaining first-text delay is server-side from the client perspective. Client-side post-submit overhead is only tens of milliseconds. Further client latency optimization is deferred.
+- **Regression.** Current-sprint checklist in [Validation strategy](#validation-strategy).
+
+##### M3 — TTS architecture evaluation
+
+- **Goal.** Choose the next speech architecture, or reject the current one with reasons.
+- **User-visible behavior.** None until M5.
+- **References.** `VOICE_RESEARCH.md`, Muse-charm-mosaico, upstream Muse, Espressif esp-tts.
+- **Files.** A decision in `DECISIONS.md` when accepted. No firmware until the choice is made.
+- **Pass.** One selected direction, with the rejected options named and the T0–T7 gaps it is meant to cut.
+
+##### M4 — Chinese/English display foundation
+
+- **Goal.** A reply with mixed Chinese and English is readable, and the avatar remains visible.
+- **User-visible behavior.** Larger text, correct wrapping, and a long reply that scrolls left as speech advances.
+- **M5 interface.** M5 supplies the actual playback cursor (and provider word timing when available). Network stalls, buffering, pause, or cancellation must stop or move the caption with the audio; a fixed subtitle timer is only an M4 visual experiment.
+- **References.** `DISPLAY_AND_CJK.md`, upstream CJK research, the current caption path.
+- **Files.** Font asset, caption text path, and the UI file that draws captions. The full U+4E00–U+9FFF 20 px font is about 14 MB of generated C source and 2.1 MB of uncompressed bitmap data. The measured signed firmware is `0x531000`, leaving 13% of each 6 MB app slot.
+- **Pass.** Text is readable, Chinese breaks on character boundaries, and the avatar stays on screen. Final pass is joint with M5: the scrolling window follows measured playback position and does not run ahead when playback stops.
+- **Result.** PASSED 2026-11-03, jointly with M5. CoreS3 uses the uncompressed 20 px basic-CJK font. A one-line caption reveals reached text from the right and clips at the screen edge by glyph pixels, including a partly visible first glyph. A following sentence continues the same line. After playback, leftover glyphs keep moving off the left edge. A newline no longer replaces the whole line.
+- **Regression.** Current-sprint checklist in [Validation strategy](#validation-strategy). Avatar pixels unchanged when the reply is short.
+
+##### M5 — high-quality TTS prototype
+
+- **Goal.** One new speech path that speaks Chinese and English.
+- **User-visible behavior.** A reply is heard in the language Muse used, and it does not sound like the xiaole prototype.
+- **References.** The M3 decision, `VOICE_RESEARCH.md`.
+- **Files.** Whatever M3 names. Leave a source/build rollback to xiaole until the new path is proven; this is not an automatic runtime fallback or a requirement to ship both engines.
+- **Initial format.** Azure streaming 16 kHz, 32 kbps mono MP3, reusing the existing MP3 decoder and playback shape. This minimizes the first prototype's integration scope; it is not a latency conclusion.
+- **Caption interface.** Expose actual playback progress to M4. Use Azure word-boundary timing if the selected API path provides it; otherwise map decoded/played audio progress to the reply without using a separate wall-clock caption timer.
+- **Runtime validation.** For Chinese and English, record T4, the first provider audio byte, T5, T6, and T7 proxy. Report request-to-first-byte separately from first-byte-to-first-PCM so provider/network time is not confused with buffering and decode time.
+- **Format fallback.** If MP3 latency is unacceptable, or the first-byte-to-first-PCM segment is material, compare Azure streaming raw 16 kHz mono PCM before changing provider. Keep text, voice, region, and network conditions comparable.
+- **Pass.** Both languages produce audible speech. Quality is acceptable for a prototype of the product voice, which xiaole is not. The latency segments are recorded; M5 does not require MP3 to beat the local xiaole T4-to-T5 baseline.
+- **Result.** PASSED 2026-11-03 as a home prototype. The device requests Azure raw 16 kHz mono PCM and plays it on the existing onboard path. Chinese uses `zh-CN-XiaoxiaoNeural`; English uses `en-US-JennyNeural`. The key and region live in NVS namespace `muse`, provisioned from a local secret file, and are not logged. Captions advance by played samples over the utterance length, not by word boundaries. The user accepted that mapping and the voice. A formal T4–T7 table was not recorded; that measurement is M6. NVS encryption is not on. Xiaole, esp-tts, and `voice_data` are already out of the product build. If Azure is not ready, the reply stays text.
+- **After proof.** In a separate small cleanup, remove xiaole, the esp-tts link, and the `voice_data` partition from the product build. Cloud-TTS failure keeps the reply text instead of falling back to xiaole. This cleanup is done.
+- **Regression.** Pairing, hold-to-talk, avatar. If the new path fails, the device still shows text.
+
+##### M6 — shorter time-to-first-audio
+
+- **Goal.** Cut the dominant T0–T7 gap found in M2, on the M5 path.
+- **User-visible behavior.** Speech starts earlier on a comparable sentence.
+- **Pass.** A before/after table of T0–T7. The chosen gap is smaller, and the other gaps are still measured.
+- **Result.** Accepted 2026-11-03 with the limit that speech does not start earlier. One measured turn showed the long gap is Muse text, then about 1–2 s of Azure. Sentence-by-sentence synthesis was tried and rejected because it pauses mid-reply. The device plays one local 16 kHz PCM phrase about 2.5 s after release and stops it when reply PCM arrives. No before/after table shows a smaller T0–T7 gap.
+
+##### M7 — text and voice state together
+
+- **Goal.** Text appears as early as T3 allows, and the avatar shows listening, thinking, and speaking with the turn.
+- **User-visible behavior.** Captions do not wait for full playback. The face matches the phase of the turn.
+- **Pass.** On one conversational turn, text is visible before T7, and the avatar state changes for listening, thinking, and speaking. A shared `working` presentation across outputs is Phase 6. It is not part of this sprint's pass bar.
+- **Result.** PASSED 2026-11-03 by watching one turn. Captions stay with playback and are on screen before speech. The face already changed for hold and release. Speaking used the same round mouth as listening; the talk mouth is now wider, a slit when quiet, and taller than that circle when loud. No new T0–T7 log was taken.
+
+##### M8 — encrypt the Azure key in NVS
+
+- **Goal.** The Azure key and region already stored for M5 are no longer readable as plaintext NVS.
+- **User-visible behavior.** Speech continues after the key is provisioned again. A person with the flash dump cannot read the key.
+- **Depends on.** M5. Deferred on 2026-11-03 until the later phases are stable. Enabling it writes a one-way eFuse HMAC key and makes the whole NVS partition unreadable, so Wi-Fi, pairing, and the Azure key must be provisioned again.
+- **Risk accepted 2026-11-03.** The Azure key, region, Wi-Fi credentials, and pairing data sit in plaintext NVS on this ESP32. A person who has this board, or a dump of its flash, can read them. A person who does not have the board does not get that copy. `git push` does not upload it: the key is not compiled into the firmware, NVS is not a file in the product repository, and the provisioning file lives outside that repository. A check of tracked files on this date found no Azure key, region, or Wi-Fi secret.
+- **Files.** ESP-IDF NVS encryption configuration and the existing `muse` settings. No new credential store.
+- **Steps.** Enable NVS encryption with the eFuse HMAC key. Re-provision the key and region from the local secret file, because the current plaintext NVS will not decrypt. Confirm boot still reports only whether Azure is configured.
+- **Pass.** After reboot and a normal app flash, one Chinese reply still speaks, and the status still omits the key. `erase-flash` clears it and speech stays text until provisioned again.
+- **Limit.** The eFuse key write is one-way. This does not replace the key with a short-lived token.
 
 ### Phase 2 — Display, avatar, and electronic pet reactions
 
@@ -173,6 +281,60 @@ Highest priority. Do not assume xiaole stays. This phase is one turn done well: 
 **Avatar.** Higher-resolution reactions across the character states. The shared state layer is still Phase 6.
 
 **Electronic pet, on the face first.** Extend today's short-tap happy reaction into a real pet. Design the avatar response for shake, tilt, and pick-up, including how intensity and orientation change it. Optional body motion waits until Phase 4 has a safe move. IMU capture itself is Phase 5. Notes: `DISPLAY_AND_CJK.md`.
+
+Skeleton only. Refine before this phase starts. Sprint M4 may already land a first mixed-language layout. `P2-M1` is the Phase 2 bar for that layout, not a second numbering of M4. Sprint M7 may already change the face with the turn. `P2-M2` is the product-quality distinction among those reactions.
+
+#### P2-M1 — Mixed Chinese/English display foundation
+
+- **Goal.** Readable mixed-language conversation text while the avatar stays visible.
+- **User-visible behavior.** A reply that mixes Chinese and English can be read, including a long reply, without covering the face.
+- **Dependencies.** Sprint M4 if it has already landed. Font and caption notes in `DISPLAY_AND_CJK.md`.
+- **Scope.** Font asset in the build, mixed CJK/ASCII layout, wrapping or paging. No IMU. No shared character-state object.
+- **Automated (L0).** The font asset builds. The linked asset is present. Layout code accepts a mixed CJK/ASCII string.
+- **Runtime (L1).** Render or log one fixed mixed Chinese-English test string. The wrapping or paging path runs. No crash and no allocation failure.
+- **Human (L2).** Only whether the size is comfortably readable, and whether the avatar is still visually usable. Run this after L0 and L1 pass.
+- **Pass.** Mixed Chinese and English render. CJK line breaks do not split invalid byte sequences. Long text stays reachable. The avatar stays visible.
+- **Regression.** Boot, hold-to-talk, and the current avatar still work on a short reply.
+- **Evidence.** Build result, the test-string log, and the L2 note if one was required.
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
+#### P2-M2 — Avatar interaction-state reactions
+
+- **Goal.** The avatar distinguishes idle, listening, thinking, and speaking, and later working where that phase is already local.
+- **User-visible behavior.** Each of those phases looks different.
+- **Dependencies.** `P2-M1` is not required for the renderer. A shared state object is Phase 6 and is not a dependency.
+- **Scope.** Distinct reactions on the current avatar path. No new state framework.
+- **Automated (L0) / runtime (L1).** A test or debug path forces each state, logs the transition, and shows the renderer received that state.
+- **Human (L2).** Only whether the states are visually distinguishable.
+- **Pass.** Each required state produces a distinct visible reaction. No transition breaks the current avatar.
+- **Regression.** Idle and the existing pet tap still draw.
+- **Evidence.** State log plus the L2 note.
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
+#### P2-M3 — Touch / pet reaction
+
+- **Goal.** Head petting produces intentional electronic-pet feedback.
+- **User-visible behavior.** A short pet changes the face on purpose. It does not start a Muse turn.
+- **Dependencies.** Existing short-tap happy path. `P2-M2` if the reaction should be distinct from speaking.
+- **Scope.** Touch gesture to avatar reaction. No body motion.
+- **Runtime (L1).** The gesture emits the expected event, and that event reaches the avatar reaction.
+- **Human (L2).** Only whether the reaction feels pleasant and intentional.
+- **Pass.** A short pet reliably produces the reaction and does not start hold-to-talk.
+- **Regression.** A still hold still starts talk. A drag still opens settings.
+- **Evidence.** Gesture log and the L2 note.
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
+#### P2-M4 — IMU-reaction UX specification
+
+- **Goal.** Write the expected avatar responses for tilt, shake, and pick-up, including how intensity and orientation change them.
+- **User-visible behavior.** None. This milestone does not capture the IMU.
+- **Dependencies.** None in firmware. Phase 5 `P5-M3` is what later produces the events. Phase 4 is what later moves the body.
+- **Scope.** Documentation only.
+- **Validation.** Documentation review only. No device test.
+- **Pass.** The spec names the three gestures, the expression for each, and what is deferred to motion.
+- **Regression.** None. No firmware change.
+- **Evidence.** The accepted spec, in this plan or `DISPLAY_AND_CJK.md`, when the phase is refined.
+- **Git.** Checkpoint only when asked, after the spec is accepted.
 
 ### Phase 3 — Wake and continuous conversation
 
@@ -186,6 +348,86 @@ While speaking, barge-in is required target UX: the user talks, local detection 
 
 **Use.** ESP-SR / WakeNet, xiaozhi and StackChan prior art, and `WAKE_WORD_RESEARCH.md`. The old "append the model at `0x822000`" example is stale: that address is the xiaole `voice_data` partition.
 
+Skeleton only. Refine before this phase starts. Bounded streamed turns stay acceptable. Voice barge-in does not require a permanent cloud microphone.
+
+#### P3-M1 — Manual-start continuous session
+
+- **Goal.** One manual start opens a session that supports more than one conversational turn.
+- **User-visible behavior.** Start once, speak, hear the reply, speak again without another press or wake, then stop.
+- **Dependencies.** A conversation turn that already completes (sprint path). Session controller does not exist yet.
+- **Scope.** Session active/inactive, auto return to listening, explicit stop. Same streamed voice-note turn the client already uses.
+- **Runtime (L1).** Logs show session start, turn 1, auto-return to listening, turn 2, and the session still active.
+- **Human (L2).** Not required unless the heard sequence disagrees with the log.
+- **Pass.** At least two turns complete without another manual activation. Explicit stop ends the session.
+- **Regression.** One-shot hold-to-talk still works when no session is active.
+- **Evidence.** The serial sequence above.
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
+#### P3-M2 — Follow-up window and timeout
+
+- **Goal.** The session ends after inactivity, and stays open if the user speaks in time.
+- **User-visible behavior.** Silence ends the session. Speech before the window ends continues it. Stop or sleep ends it immediately.
+- **Dependencies.** `P3-M1`.
+- **Scope.** Timestamps and the timeout and stop paths. The window length is chosen when the phase is refined.
+- **Automated (L0) / runtime (L1).** Activity timestamps, the timeout path, and the explicit stop path.
+- **Human (L2).** Not required.
+- **Pass.** An active session ends after the configured inactivity window. New speech before timeout extends it. Stop or sleep ends it immediately.
+- **Regression.** A turn that is still speaking does not time out as if the user were idle.
+- **Evidence.** Timestamp log for timeout, extension, and stop.
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
+#### P3-M3 — Wake word starts the same session
+
+- **Goal.** Wake detection triggers the same session-start path as manual activation.
+- **User-visible behavior.** The wake phrase opens a session and the first turn proceeds. The phrase target remains "Hi Muse" unless research selects another model first.
+- **Dependencies.** `P3-M1`. Wake research in `WAKE_WORD_RESEARCH.md`. Do not define an acceptance percentage until that research names a test method.
+- **Scope.** Wake event into the existing session-start entry. Wake does not own the follow-up loop.
+- **Runtime (L1).** Wake event logged, the same session-start entry used, first turn succeeds.
+- **Human (L2).** Practical wake reliability only after the technical path passes. The procedure is a short phrase list, not an open-ended trial.
+- **Pass.** A wake event and a manual start call the same session-start entry, and the first turn completes. A reliability rate is not part of this skeleton.
+- **Regression.** Manual start still works. Pairing and Wi-Fi still connect.
+- **Evidence.** Log showing one entry point for both starts.
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
+#### P3-M4 — Manual barge-in
+
+- **Goal.** A manual action during playback interrupts current speech and starts a new turn.
+- **User-visible behavior.** A press during the reply stops that reply and takes a new utterance.
+- **Dependencies.** `P3-M1`. Today's press-during-reply path is only a partial cancel. See `VOICE_RESEARCH.md`.
+- **Scope.** Cancel the current turn, stop new PCM writes, start a new recording. Not voice detection.
+- **Runtime (L1).** Current-turn cancel is logged, PCM writes stop, and a new recording begins.
+- **Human (L2).** Only a short check of the audible tail, if the log cannot show speaker silence.
+- **Pass.** The previous reply does not have to finish before the new turn starts.
+- **Regression.** A reply with no interrupt still plays through.
+- **Evidence.** Cancel log, last PCM-write timestamp, and record-start timestamp.
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
+#### P3-M5 — Voice barge-in
+
+- **Goal.** User speech during playback interrupts the reply.
+- **User-visible behavior.** Talking over the robot stops the reply and starts a new turn. The robot's own speaker does not do that by itself.
+- **Dependencies.** Simultaneous capture during playback, and AEC or playback-aware speech detection. Neither is in the product today. `P3-M4` for the cancel path.
+- **Scope.** Local detection during playback, then the same cancel and new utterance. No permanent cloud audio stream.
+- **Runtime (L1).** A user-speech event during playback, no false trigger from self-playback alone, a cancel event, and a new recording.
+- **Human (L2).** After L1 passes: speak during playback and report only whether the interruption was usable.
+- **Pass.** Set a measured false-trigger count and a detection count when the AEC or VAD approach is chosen. This skeleton does not invent those numbers. The structural pass is: user speech cancels playback, and playback alone does not.
+- **Regression.** Manual barge-in still works. A quiet room during playback does not start a new turn.
+- **Evidence.** Event log for true interrupt and for the self-playback control.
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
+#### P3-M6 — Working interruption
+
+- **Goal.** Stop, cancel, or modify a working action when that action supports it.
+- **User-visible behavior.** During a task, a follow-up can stop or change it if the tool is still willing. A committed action says so.
+- **Dependencies.** `P3-M1`. An action that reports interruptible, cancelable, committed, or completed. Not every tool must be cancelable.
+- **Scope.** The session requests cancel. The tool answers. No action framework.
+- **Runtime (L1).** An active working action, an interruption request, a report of cancel, cannot-cancel, or committed, and a resolved state.
+- **Human (L2).** Not required for the state report.
+- **Pass.** The log shows the request and the tool's answer, and the session state matches that answer. A non-cancelable tool is a pass if it reports committed or cannot-cancel.
+- **Regression.** A plain question with no tool still follows listening, thinking, speaking.
+- **Evidence.** The request and the tool result.
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
 ### Phase 4 — Embodied motion and voice control
 
 **Bring-up.** Yaw and pitch, a neutral home pose, limits, smooth interpolation. First test: neutral, a small move inside the published range, back to neutral.
@@ -196,6 +438,62 @@ While speaking, barge-in is required target UX: the user talks, local detection 
 
 Do not add a `robot_behavior` layer for this phase. Notes: `BODY_HARDWARE_RESEARCH.md`.
 
+Skeleton only. Refine limits and the API shape before this phase starts. Published servo ranges are design constraints until re-measured.
+
+#### P4-M1 — Safe servo bring-up
+
+- **Goal.** Move yaw and pitch inside a small safe range, then return home.
+- **User-visible behavior.** The head moves a little and comes back. It does not slam.
+- **Dependencies.** `BODY_HARDWARE_RESEARCH.md`. No conversation feature.
+- **Scope.** Neutral, one small positive move, one small negative move, return to neutral. Limits defined before the first move.
+- **Automated (L0).** The configuration builds. Commanded limits exist in the config that the move uses.
+- **Runtime (L1).** Log requested target and clamped target for neutral, positive, negative, and return.
+- **Human (L2).** Required for the first low-range test: watch the mechanism. Later repeats of the same pattern do not need a person if the log shows the same clamps.
+- **Pass.** Motion stays inside the configured limits, there is no violent jump, and the head returns to neutral.
+- **Regression.** Display, pairing, and hold-to-talk still work with the bus initialized.
+- **Evidence.** The four logged targets and the first physical observation.
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
+#### P4-M2 — Safe motion API
+
+- **Goal.** Every later move goes through one safe interface.
+- **User-visible behavior.** None beyond motion that stays inside the same limits.
+- **Dependencies.** `P4-M1`.
+- **Scope.** Clamp or reject an invalid target, apply a speed limit, and keep Muse tool output off the raw servo write.
+- **Automated (L0).** An invalid target is clamped or rejected. The speed limit applies. The tool path has no direct raw servo write.
+- **Runtime (L1).** A trajectory log of requested and commanded points.
+- **Human (L2).** Not required after `P4-M1` safety validation, unless a new mechanical risk appears.
+- **Pass.** Out-of-range and too-fast commands do not reach the servo unchanged. A tool-shaped caller cannot bypass the API.
+- **Regression.** The `P4-M1` neutral cycle still passes through the API.
+- **Evidence.** Clamp test and the trajectory log.
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
+#### P4-M3 — Semantic gestures
+
+- **Goal.** Nod, shake head, and face forward are bounded sequences on the safe API.
+- **User-visible behavior.** Those three gestures are recognizable.
+- **Dependencies.** `P4-M2`.
+- **Scope.** Gesture name to a short motion sequence, with completion and cancel events. No language parser yet.
+- **Runtime (L1).** Each gesture resolves to a bounded sequence. Completion and cancel events are logged.
+- **Human (L2).** Only whether the gesture is recognizable.
+- **Pass.** Each named gesture finishes inside the safe limits, or cancel stops it before the next point.
+- **Regression.** Face-forward returns to the neutral pose from `P4-M1`.
+- **Evidence.** Sequence log and the L2 note.
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
+#### P4-M4 — Parameterized voice motion
+
+- **Goal.** A spoken or text command such as turn left 20 degrees, look up, or face forward becomes a safe target.
+- **User-visible behavior.** The head follows that command and stays inside the limits.
+- **Dependencies.** `P4-M2`. A Muse tool or intent path. `P4-M3` for the named poses those commands reuse.
+- **Scope.** Intent to a clamped target. The model does not write a raw position.
+- **Runtime (L1).** The intent, the safe target, the clamp, and motion completion are logged.
+- **Human (L2).** Only whether the motion feels natural and safe, after the log shows the clamp.
+- **Pass.** The commanded angle is the safe target or a documented clamp of it, and the move completes or cancels.
+- **Regression.** A target outside the limit does not move to the raw number.
+- **Evidence.** Intent, target, and completion log.
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
 ### Phase 5 — Spatial and sensor perception
 
 **Speaker orientation.** Confirmed product capability: a StackChan + Muse demo already turns toward the person who is speaking. Remaining work is a port, not a feasibility study. Microphone input becomes a direction estimate, then a safe yaw target, then a smooth head turn, while listening continues. Do not invent the estimator, geometry, confidence metric, or yaw mapping until the reference source is identified and read.
@@ -203,6 +501,73 @@ Do not add a `robot_behavior` layer for this phase. Notes: `BODY_HARDWARE_RESEAR
 **Camera.** On-demand `camera.capture` or another bounded inspection only. Muse decides a picture is needed, one image or a bounded capture is taken, the tool or model uses it, and the conversation continues. That execution is `working`. Continuous camera streaming, always-on scene understanding, always-running detection, and vision-driven autonomous behavior are out of scope. Reconsidering them requires a new product decision.
 
 **Other sensing.** IMU, proximity and light, and sensor-driven reactions. Shake, tilt, and pick-up expressions designed in Phase 2 connect to real IMU events here, and to body motion only through the Phase 4 API.
+
+Skeleton only. Do not invent an accuracy threshold for direction until the reference implementation is read. Continuous autonomous vision stays out of scope.
+
+#### P5-M1 — Speaker-direction reference port
+
+- **Goal.** A usable speaker-direction estimate from the confirmed reference approach, once that source is identified.
+- **User-visible behavior.** None required. The estimate is logged.
+- **Dependencies.** The reference read that names the estimator. Not a feasibility study. The product capability is already DEMO-CONFIRMED.
+- **Scope.** Direction estimate only. No servo write.
+- **Runtime (L1).** Logged estimates for known left, center, and right cases.
+- **Human (L2).** A person or a controlled speaker may have to stand in those three places. The person reports placement, not whether the feature "works."
+- **Pass.** The estimate changes consistently with source direction. No accuracy percentage in this skeleton.
+- **Regression.** Microphone capture for a normal voice note still works.
+- **Evidence.** The three-case log and the reference file used.
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
+#### P5-M2 — Turn toward active speaker
+
+- **Goal.** The direction estimate becomes a safe yaw motion.
+- **User-visible behavior.** The head turns toward the person who is speaking.
+- **Dependencies.** `P5-M1` and `P4-M2`.
+- **Scope.** Estimate, filtered target, safe yaw command, final head target. Listening continues.
+- **Runtime (L1).** Log the estimate, the filtered target, the safe yaw command, and the final head target.
+- **Human (L2).** Confirm the robot visibly turns toward the speaker, after the log shows a legal target.
+- **Pass.** The yaw command is inside the safe limits and matches the filtered direction. The head target is that command.
+- **Regression.** A low-confidence or missing estimate does not command a raw extreme. Exact low-confidence policy is set when the reference is read.
+- **Evidence.** The four-step log.
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
+#### P5-M3 — IMU events
+
+- **Goal.** Detect tilt, shake, and pick-up as distinct events.
+- **User-visible behavior.** None in this milestone except what a later reaction chooses to show. The pass is the event, not the face.
+- **Dependencies.** `P2-M4` for the intended meaning of each gesture. This milestone does not implement that spec's drawings by itself.
+- **Scope.** Classification from IMU samples. Body motion stays on the Phase 4 API and is not required here.
+- **Runtime (L1).** Raw or filtered samples and the classified event.
+- **Human (L2).** The person performs the three gestures as the stimulus. Judgment of the result is the log: each gesture produces a stable distinct event.
+- **Pass.** Each intended gesture produces a stable distinct event. Stationary noise does not trigger continuously.
+- **Regression.** A voice note is not classified as a pick-up.
+- **Evidence.** Event log for the three gestures and a stationary interval.
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
+#### P5-M4 — Proximity / light reaction
+
+- **Goal.** Expose proximity and light events that a later reaction can use.
+- **User-visible behavior.** Optional. The pass is the event.
+- **Dependencies.** Pin and sensor facts from `BODY_HARDWARE_RESEARCH.md` or the board source. Do not guess the part.
+- **Scope.** Sensor value, threshold transition, reaction event.
+- **Runtime (L1).** Values, threshold crossings, and the reaction event.
+- **Human (L2).** Only to move a hand or object through the test range. Report the placement, not a quality score.
+- **Pass.** A crossing of the configured threshold emits one reaction event, and the resting value does not repeat it.
+- **Regression.** Display brightness, if shared with the light path, still comes up.
+- **Evidence.** Value and event log.
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
+#### P5-M5 — On-demand camera.capture
+
+- **Goal.** Muse can request one bounded visual capture.
+- **User-visible behavior.** A capture happens when asked. The camera does not stay on.
+- **Dependencies.** A tool path. `working` may be local for the duration of the capture. No shared state object.
+- **Scope.** One tool invocation, one image or bounded capture, result back to the tool path. Continuous streaming, always-on detection, and autonomous vision are out of scope.
+- **Automated (L0) / runtime (L1).** Tool invocation, capture success, a valid image returned, the result on the Muse or tool path, and state entering and leaving working.
+- **Human (L2).** Optional look at the captured frame. Not required to prove the tool returned.
+- **Pass.** One request returns one valid image and the capture does not keep running.
+- **Regression.** A turn with no capture does not open the camera.
+- **Evidence.** Tool result and the working enter/leave log.
+- **Git.** Checkpoint only when asked, after the milestone passes.
 
 ### Phase 6 — Integrated character
 
@@ -234,15 +599,169 @@ For `working` specifically:
 - **TTS.** Normally silent, unless an intermediate status is intentionally announced.
 - **LEDs.** An active or busy indication, distinct from thinking and speaking.
 
+Skeleton only. Do not start this phase until more than one implemented output needs the same state. Do not add a behavior manager in `P6-M1`.
+
+#### P6-M1 — Shared character-state interface
+
+- **Goal.** Promote the local phase names into one shared state that more than one output reads.
+- **User-visible behavior.** None beyond outputs that already follow the phase. Correctness is the transition log.
+- **Dependencies.** At least two implemented consumers. Until then this milestone stays a skeleton.
+- **Scope.** The shared state and its transitions. Not dance, nod, or orient-to-speaker as states.
+- **Automated (L0).** Transition tests. Invalid transitions are rejected or logged if the interface defines them.
+- **Runtime (L1).** One plain turn logs listening, thinking, speaking. One action turn logs listening, thinking, working, speaking.
+- **Human (L2).** Not required for state correctness.
+- **Pass.** Those two sequences appear in order. A second output reads the same values.
+- **Regression.** A board that does not use the new outputs still completes a voice note.
+- **Evidence.** Transition test and the two turn logs.
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
+#### P6-M2 — Shared presentation
+
+- **Goal.** Avatar, text, and TTS consume the same state semantics.
+- **User-visible behavior.** Face, caption, and speech belong to the same phase of the turn.
+- **Dependencies.** `P6-M1`. Sprint M7 may already pair face and text locally. This milestone is the shared source.
+- **Scope.** Those three outputs. Motion and LEDs are `P6-M3`.
+- **Runtime (L1).** Timestamps show state changes and the output each one drove.
+- **Human (L2).** Only whether the presentation feels coherent, after the timestamps line up.
+- **Pass.** On one turn, avatar, text, and speech events are tied to the same state sequence.
+- **Regression.** Text still appears without waiting for playback to finish.
+- **Evidence.** The aligned timestamp log.
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
+#### P6-M3 — State-aware motion / LEDs
+
+- **Goal.** Motion and LEDs follow the shared state and do not fight the conversation.
+- **User-visible behavior.** Movement and lights match the phase and stay safe.
+- **Dependencies.** `P6-M1` and `P4-M2`. LEDs only if that output exists.
+- **Scope.** State plus the active behavior, and a record of which output won if both want the head.
+- **Runtime (L1).** State, active behavior, and the arbitration result are logged.
+- **Human (L2).** Whether the physical result feels distracting or unsafe.
+- **Pass.** A logged conflict has one winner. The servo command stays inside the safe limits.
+- **Regression.** Face-forward and a voice note can run without a raw servo write.
+- **Evidence.** Arbitration log.
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
+#### P6-M4 — Behavior/activity arbitration
+
+- **Goal.** When pet, speaker orientation, a gesture, speaking, working, and a dance request overlap, one outcome is defined.
+- **User-visible behavior.** The robot does not stack contradictory motions.
+- **Dependencies.** The activities that actually overlap. Do not design the full matrix before those conflicts exist.
+- **Scope.** Only the conflicts that implemented features already produce.
+- **Validation.** Define L0, L1, and any L2 when the first real conflict is known. This skeleton does not invent the policy.
+- **Pass.** Written when that conflict is specified.
+- **Regression.** Written with the pass criteria.
+- **Evidence.** The conflict case and the chosen outcome.
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
 ### Phase 7 — Choreography and performance
 
 After reliable audio playback, safe smooth servos, and Phase 6 coordination. Kept separate from Phase 6: a dance needs its own timeline shared by music, yaw and pitch targets, avatar expression, and optional LEDs. That clock is not the character-state layer.
 
 Events on that timeline may later include a timestamp, yaw target, pitch target, avatar expression, an LED action, or a sound cue. The file format is not chosen yet. Motion still goes through the safe motion API. Servos do not follow audio amplitude.
 
+Skeleton only. The timeline is not the character-state layer. Refine the file format when this phase becomes active.
+
+#### P7-M1 — Shared performance clock
+
+- **Goal.** One timeline schedules music and choreography events.
+- **User-visible behavior.** None until a routine plays.
+- **Dependencies.** Reliable audio playback. Servos are not required for the scheduler itself.
+- **Scope.** Deterministic event times. No amplitude-driven servos.
+- **Automated (L0).** The same event list schedules the same timestamps.
+- **Runtime (L1).** Measured drift between the audio clock and choreography event times.
+- **Human (L2).** Not required.
+- **Pass.** A fixed script produces the same schedule, and drift is reported as a number. The acceptable drift is set when the clock is chosen.
+- **Regression.** Ordinary TTS playback does not use the dance clock.
+- **Evidence.** Schedule dump and the drift measurement.
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
+#### P7-M2 — Basic choreography sequence
+
+- **Goal.** A short scripted yaw and pitch routine runs on the safe motion API.
+- **User-visible behavior.** The head follows that short routine.
+- **Dependencies.** `P7-M1` and `P4-M2`.
+- **Scope.** One short sequence. No music requirement yet.
+- **Runtime (L1).** Event order and timestamps.
+- **Human (L2).** Whether the motion resembles the intended choreography.
+- **Pass.** Logged events match the script order, and every target stays inside the safe limits.
+- **Regression.** Cancel stops the routine without a raw jump to an extreme.
+- **Evidence.** Timestamped event log.
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
+#### P7-M3 — Music + servo synchronization
+
+- **Goal.** Motion follows choreography time while music plays.
+- **User-visible behavior.** The routine lines up with the music.
+- **Dependencies.** `P7-M1` and `P7-M2`.
+- **Scope.** Scheduled time versus actual motion time. Servos still do not follow amplitude.
+- **Runtime (L1).** Scheduled versus actual motion timestamps.
+- **Human (L2).** Whether the synchronization feels convincing, after the timestamp error is known.
+- **Pass.** The timestamp error is measured for each motion event. The allowed error is set when the routine exists, not in this skeleton.
+- **Regression.** Stopping the music stops or cancels the motion schedule.
+- **Evidence.** Scheduled-versus-actual table.
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
+#### P7-M4 — Avatar / LED synchronization
+
+- **Goal.** Avatar and LED events use the same performance timeline.
+- **User-visible behavior.** Face and lights change on the routine's beats.
+- **Dependencies.** `P7-M1`. LEDs only if that output exists. Avatar can land first.
+- **Scope.** Multi-output events on one clock. Not a new character state.
+- **Runtime (L1).** One timestamped log of avatar, LED, and clock events.
+- **Human (L2).** Whether the picture looks coherent.
+- **Pass.** Each scripted avatar or LED event appears in the log at its scheduled time, within the tolerance set with `P7-M3`.
+- **Regression.** A non-dance turn does not fire dance expressions.
+- **Evidence.** The multi-output log.
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
+#### P7-M5 — Reusable dance routine
+
+- **Goal.** One complete dance can be triggered and runs through its timeline.
+- **User-visible behavior.** One named dance plays and finishes.
+- **Dependencies.** `P7-M2`, `P7-M3`, and `P7-M4` for the outputs that routine uses.
+- **Scope.** One routine, triggered on purpose, through the safe motion API.
+- **Runtime (L1).** The full timeline completes, no scripted event is missing, and motion stays inside the safe limits.
+- **Human (L2).** Final acceptance only after L1: the dance feels intentional, and music, motion, and avatar are acceptably synchronized.
+- **Pass.** L1 shows a complete timeline inside the limits. L2 is the subjective acceptance, recorded separately from the log.
+- **Regression.** Triggering the dance twice does not leave the head outside neutral at the end, unless the script says so.
+- **Evidence.** Full timeline log and the short L2 acceptance.
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
 ## Validation strategy
 
-Every milestone records: goal, user-visible behavior, reference sources, expected files, implementation steps, test procedure, pass criteria, regression checklist, and a Git checkpoint after it passes. The lifecycle is `ENGINEERING_PLAYBOOK.md`.
+Human involvement should be minimized. Prefer a log, a timestamp, or a check over asking a person to decide whether something "works."
+
+| Level | Use when | Examples |
+|---|---|---|
+| L0 — Automated | The condition can be built, compiled, or checked without the robot in the loop. | Build, static checks, assertions, known-output checks, state-transition tests, timing in a harness. |
+| L1 — Runtime observable | The condition needs the device, and the device can report it. | Serial logs, measured latency, sensor values, tool responses, state transitions, motion targets, audio start and stop. |
+| L2 — Human | The property is inherently subjective or physical, and a log cannot judge it. | Voice sounds natural. Text is comfortably readable. An avatar reaction feels right. A servo move feels safe or smooth. A dance feels synchronized. A wake phrase is acceptable in the room. |
+
+Default order: L0 first, then L1 when hardware or runtime evidence is required, then L2 only when automation cannot meaningfully judge the requirement. L0 and L1 must pass before any L2 procedure. Human verification is a short script, not an open trial.
+
+Do not ask a person to verify a fact that logs, timing, source, or an automated check can establish. The playbook states the same rule.
+
+A person is appropriate for subjective TTS quality, visual readability, avatar personality, wake-word usability in the room, the first servo safety watch, supplying a physical gesture or object as a stimulus, perceived motion smoothness, and dance synchronization quality. Even then the automated and runtime checks pass first. The ask names the actions and the only answers wanted. It does not say "try it and tell me if it works."
+
+Every milestone, once refined, records:
+
+- Goal
+- User-visible behavior
+- Dependencies
+- Expected implementation scope
+- Automated validation (L0)
+- Runtime or hardware validation (L1)
+- Human validation (L2), only if needed
+- Pass criteria
+- Regression criteria
+- Evidence to record
+- Git checkpoint
+
+Pass criteria stay measurable. "Works," "better," "feels faster," and "looks okay" are not pass criteria. Prefer: the expected transitions appear in order, a latency log contains T0–T7, a servo target stays inside configured limits, a capture returns a valid image, a wake event reaches session start, the session returns to listening, or cancel stops new PCM writes within a measured interval. Subjective L2 notes are recorded beside those criteria, not instead of them.
+
+Phase 2–7 entries above are skeletons. Exact numbers that are still unknown stay unset until that phase is refined.
+
+The lifecycle is `ENGINEERING_PLAYBOOK.md`.
 
 Latency work uses these marks. "Faster" is not a result.
 
@@ -259,6 +778,8 @@ Latency work uses these marks. "Faster" is not a result.
 
 Report each mark in milliseconds from T0, and the gap that dominates.
 
+T7 in this table is true audible onset. Firmware may record a clearly identified playback proxy until external audio measurement is available.
+
 **Regression checklist for firmware changes in the current sprint**
 
 - Boot reaches the avatar.
@@ -267,80 +788,3 @@ Report each mark in milliseconds from T0, and the gap that dominates.
 - The custom avatar still draws.
 - The xiaole prototype still speaks Chinese until a replacement is intentionally swapped in.
 - `sdkconfig.token` and `muse_font_cjk_20.c` stay untracked.
-
-## Current sprint
-
-**Conversation UX Foundation.** Live status is `PROJECT_STATUS.md`. M1 has not started.
-
-| ID | Milestone | Depends on |
-|---|---|---|
-| M1 | Latency instrumentation | Phase 0 baseline |
-| M2 | Baseline measurements on the current path | M1 |
-| M3 | TTS architecture evaluation | M1, plus `VOICE_RESEARCH.md`. Can overlap M2. |
-| M4 | Chinese/English display foundation | Independent of the TTS choice. Can run beside M1–M3. |
-| M5 | High-quality TTS prototype | M3. Do not start by extending xiaole unless M3 selects it. |
-| M6 | Shorter time-to-first-audio | M5, measured with M1 |
-| M7 | Text and voice state together | M4 and M5 |
-
-M4 is in this sprint because readable text is part of conversation UX. It does not wait on the TTS decision. The generated font is on disk and is not in the build; flash size still has to be rechecked (`DISPLAY_AND_CJK.md`).
-
-### M1 — latency instrumentation
-
-- **Goal.** Log T0–T7 on one chat turn.
-- **User-visible behavior.** None, beyond unchanged talk and speech.
-- **References.** `muse_chat_session.cpp`, `muse_speak.c`, `VOICE_RESEARCH.md`.
-- **Files.** Existing chat and speak files. No new subsystem.
-- **Steps.** Timestamp the existing hooks. Print the eight marks on the serial log.
-- **Test.** One Chinese hold-to-talk turn. Confirm all eight marks appear in order.
-- **Pass.** A single turn produces T0–T7 with millisecond deltas.
-- **Regression.** Checklist above.
-- **Git.** Checkpoint only when asked, after the milestone passes.
-
-### M2 — baseline measurements
-
-- **Goal.** Record the current xiaole path, including turns over 10 seconds.
-- **User-visible behavior.** Same as today.
-- **References.** M1 log, `VOICE_RESEARCH.md`.
-- **Files.** None beyond the M1 logs.
-- **Steps.** Several Chinese turns and at least one English turn. Note which gap dominates.
-- **Test.** Save the serial timestamps. English must show whether T4–T7 are skipped because this path does not speak English.
-- **Pass.** A written baseline with per-gap times, not a single latency number.
-- **Regression.** Checklist above.
-
-### M3 — TTS architecture evaluation
-
-- **Goal.** Choose the next speech architecture, or reject the current one with reasons.
-- **User-visible behavior.** None until M5.
-- **References.** `VOICE_RESEARCH.md`, Muse-charm-mosaico, upstream Muse, Espressif esp-tts.
-- **Files.** A decision in `DECISIONS.md` when accepted. No firmware until the choice is made.
-- **Pass.** One selected direction, with the rejected options named and the T0–T7 gaps it is meant to cut.
-
-### M4 — Chinese/English display foundation
-
-- **Goal.** A reply with mixed Chinese and English is readable, and the avatar remains visible.
-- **User-visible behavior.** Larger text, correct wrapping, a way to see a long reply.
-- **References.** `DISPLAY_AND_CJK.md`, upstream CJK research, the current caption path.
-- **Files.** Font asset plus the UI file that draws captions. The generated file is 4,463,636 bytes of C source. The research estimates about 693 KB of uncompressed font data. Confirm the linked size before wiring it in.
-- **Pass.** Text is readable, Chinese breaks on character boundaries, and the avatar stays on screen.
-- **Regression.** Checklist above. Avatar pixels unchanged when the reply is short.
-
-### M5 — high-quality TTS prototype
-
-- **Goal.** One new speech path that speaks Chinese and English.
-- **User-visible behavior.** A reply is heard in the language Muse used, and it does not sound like the xiaole prototype.
-- **References.** The M3 decision, `VOICE_RESEARCH.md`.
-- **Files.** Whatever M3 names. Leave a way to restore the xiaole path until the new path is proven.
-- **Pass.** Both languages produce audible speech. Quality is acceptable for a prototype of the product voice, which xiaole is not.
-- **Regression.** Pairing, hold-to-talk, avatar. If the new path fails, the device still shows text.
-
-### M6 — shorter time-to-first-audio
-
-- **Goal.** Cut the dominant T0–T7 gap found in M2, on the M5 path.
-- **User-visible behavior.** Speech starts earlier on a comparable sentence.
-- **Pass.** A before/after table of T0–T7. The chosen gap is smaller, and the other gaps are still measured.
-
-### M7 — text and voice state together
-
-- **Goal.** Text appears as early as T3 allows, and the avatar shows listening, thinking, and speaking with the turn.
-- **User-visible behavior.** Captions do not wait for full playback. The face matches the phase of the turn.
-- **Pass.** On one conversational turn, text is visible before T7, and the avatar state changes for listening, thinking, and speaking. A shared `working` presentation across outputs is Phase 6. It is not part of this sprint's pass bar.

@@ -1,207 +1,313 @@
 /*
- * Speaks a reply on the chip with Espressif's Chinese TTS (Apache-2.0).
- * The voice itself is the xiaole set, mapped from the voice_data partition
- * rather than linked into the app. Other boards, and any reply with no
- * Chinese in it, leave speaking to the caller's silent caption pace.
+ * Azure Speech for a finished reply: 16 kHz mono PCM streamed into the
+ * existing onboard speech path. The key stays in NVS and is never logged.
  */
 
 #include "muse_speak.h"
 
 #include <string.h>
 
-#include "esp_heap_caps.h"
+#include "esp_crt_bundle.h"
+#include "esp_http_client.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
-#include "freertos/semphr.h"
+#include "freertos/stream_buffer.h"
 #include "freertos/task.h"
-#include "sdkconfig.h"
+
+#include "muse_settings.h"
+#include "muse_text.h"
 
 static const char *TAG = "muse_speak";
 
-#if CONFIG_MUSE_BOARD_M5STACK_CORES3
+#define TEXT_CAP 900
+#define SSML_CAP (TEXT_CAP * 6 + 256)
+#define PCM_RING (64 * 1024)
+#define HTTP_STACK (16 * 1024)
 
-#include "esp_partition.h"
-#include "esp_tts.h"
-#include "esp_tts_voice_template.h"
+static TaskHandle_t s_task;
+static StreamBufferHandle_t s_pcm;
+static SemaphoreHandle_t s_lock;
+static char s_text[TEXT_CAP + 1];
+static char s_next[TEXT_CAP + 1];
+static volatile uint32_t s_gen;
+static volatile bool s_running;
+static volatile bool s_failed;
 
-#define SPEAK_SPEED 2
-#define VOICE_BYTES 2938039
-/* 64 KB pages. The file is 2,938,039 bytes; map that, not the spare tail. */
-#define MAP_BYTES 0x2D0000
-
-static esp_tts_handle_t s_tts;
-static bool s_ready;
-static bool s_failed;
-static bool s_utt_done;
-static int16_t *s_hold;
-static int s_hold_cap;
-static int s_hold_n;
-static int s_hold_off;
-
-static bool has_cjk(const char *s)
+static bool current(uint32_t gen)
 {
-    const uint8_t *p = (const uint8_t *)s;
-    while (*p) {
-        uint32_t cp;
-        if (*p < 0x80) {
+    return gen == s_gen && s_running;
+}
+
+static size_t xml_escape(const char *in, char *out, size_t cap)
+{
+    size_t n = 0;
+    for (const unsigned char *p = (const unsigned char *)in; *p && n + 8 < cap;) {
+        const char *esc = NULL;
+        if (*p == '&') {
+            esc = "&amp;";
+        } else if (*p == '<') {
+            esc = "&lt;";
+        } else if (*p == '>') {
+            esc = "&gt;";
+        } else if (*p == '"') {
+            esc = "&quot;";
+        } else if (*p == '\'') {
+            esc = "&apos;";
+        }
+        if (esc) {
+            size_t k = strlen(esc);
+            memcpy(out + n, esc, k);
+            n += k;
             p++;
             continue;
         }
-        if ((*p & 0xe0) == 0xc0 && p[1]) {
-            cp = ((uint32_t)(*p & 0x1f) << 6) | (p[1] & 0x3f);
-            p += 2;
-        } else if ((*p & 0xf0) == 0xe0 && p[1] && p[2]) {
-            cp = ((uint32_t)(*p & 0x0f) << 12) | ((uint32_t)(p[1] & 0x3f) << 6) | (p[2] & 0x3f);
-            p += 3;
-        } else if ((*p & 0xf8) == 0xf0 && p[1] && p[2] && p[3]) {
-            cp = ((uint32_t)(*p & 0x07) << 18) | ((uint32_t)(p[1] & 0x3f) << 12) |
-                 ((uint32_t)(p[2] & 0x3f) << 6) | (p[3] & 0x3f);
-            p += 4;
-        } else {
+        size_t bytes = *p >= 0xF0 ? 4 : *p >= 0xE0 ? 3 : *p >= 0xC0 ? 2 : 1;
+        if (n + bytes >= cap) {
+            break;
+        }
+        memcpy(out + n, p, bytes);
+        n += bytes;
+        p += bytes;
+    }
+    out[n] = '\0';
+    return n;
+}
+
+static bool fetch(uint32_t gen)
+{
+    char key[MUSE_AZURE_KEY_MAX + 1];
+    char region[MUSE_AZURE_REGION_MAX + 1];
+    char url[96];
+    char *ssml = NULL;
+    muse_settings_azure_key(key);
+    muse_settings_azure_region(region);
+    if (!key[0] || !region[0]) {
+        return false;
+    }
+    snprintf(url, sizeof(url), "https://%s.tts.speech.microsoft.com/cognitiveservices/v1", region);
+
+    ssml = heap_caps_malloc(SSML_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!ssml) {
+        memset(key, 0, sizeof(key));
+        return false;
+    }
+    char *escaped = heap_caps_malloc(TEXT_CAP * 6 + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!escaped) {
+        free(ssml);
+        memset(key, 0, sizeof(key));
+        return false;
+    }
+    xml_escape(s_text, escaped, TEXT_CAP * 6 + 1);
+    const char *voice = muse_text_has_cjk(s_text) ? "zh-CN-XiaoxiaoNeural" : "en-US-JennyNeural";
+    const char *lang = muse_text_has_cjk(s_text) ? "zh-CN" : "en-US";
+    int body = snprintf(ssml, SSML_CAP,
+                        "<speak version='1.0' xml:lang='%s'><voice name='%s'>%s</voice></speak>",
+                        lang, voice, escaped);
+    free(escaped);
+    if (body < 0 || body >= SSML_CAP) {
+        free(ssml);
+        memset(key, 0, sizeof(key));
+        return false;
+    }
+
+    esp_http_client_config_t cfg = {
+        .url = url,
+        .method = HTTP_METHOD_POST,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .timeout_ms = 15000,
+        .buffer_size = 2048,
+    };
+    esp_http_client_handle_t http = esp_http_client_init(&cfg);
+    bool ok = false;
+    size_t audio = 0;
+    if (!http) {
+        goto done;
+    }
+    esp_http_client_set_header(http, "Ocp-Apim-Subscription-Key", key);
+    memset(key, 0, sizeof(key));
+    esp_http_client_set_header(http, "Content-Type", "application/ssml+xml");
+    esp_http_client_set_header(http, "X-Microsoft-OutputFormat", "raw-16khz-16bit-mono-pcm");
+    esp_http_client_set_header(http, "User-Agent", "stackchan-muse");
+    if (esp_http_client_open(http, body) != ESP_OK) {
+        ESP_LOGW(TAG, "cannot reach Azure Speech");
+        goto done;
+    }
+    if (esp_http_client_write(http, ssml, body) != body || esp_http_client_fetch_headers(http) < 0) {
+        ESP_LOGW(TAG, "Azure request failed");
+        goto done;
+    }
+    int status = esp_http_client_get_status_code(http);
+    if (status != 200) {
+        ESP_LOGW(TAG, "Azure HTTP %d voice=%s", status, voice);
+        goto done;
+    }
+    ESP_LOGI(TAG, "Azure voice=%s region=%s", voice, region);
+    uint8_t buf[1024];
+    uint8_t pending = 0;
+    bool have_pending = false;
+    while (current(gen)) {
+        int n = esp_http_client_read(http, (char *)buf, sizeof(buf));
+        if (n < 0) {
+            goto done;
+        }
+        if (n == 0) {
+            ok = audio > 0 && !have_pending;
+            break;
+        }
+        const uint8_t *p = buf;
+        if (have_pending) {
+            uint8_t pair[2] = {pending, p[0]};
+            if (xStreamBufferSend(s_pcm, pair, 2, pdMS_TO_TICKS(1000)) != 2) {
+                goto done;
+            }
+            audio += 2;
             p++;
+            n--;
+            have_pending = false;
+        }
+        size_t even = (size_t)n & ~1u;
+        size_t sent = 0;
+        while (sent < even && current(gen)) {
+            size_t put = xStreamBufferSend(s_pcm, p + sent, even - sent, pdMS_TO_TICKS(1000));
+            if (!put) {
+                goto done;
+            }
+            sent += put;
+            audio += put;
+        }
+        if ((size_t)n != even) {
+            pending = p[even];
+            have_pending = true;
+        }
+    }
+    ESP_LOGI(TAG, "Azure audio %u bytes", (unsigned)audio);
+done:
+    if (http) {
+        esp_http_client_cleanup(http);
+    }
+    free(ssml);
+    memset(key, 0, sizeof(key));
+    return ok && current(gen);
+}
+
+/* Copies a queued sentence into s_text. If none is waiting, this utterance ends. */
+static bool continue_or_stop(uint32_t gen)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool go = gen == s_gen && s_next[0];
+    if (go) {
+        memcpy(s_text, s_next, sizeof(s_text));
+        s_next[0] = '\0';
+    } else if (gen == s_gen) {
+        s_running = false;
+    }
+    xSemaphoreGive(s_lock);
+    return go;
+}
+
+static void worker(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        uint32_t gen = s_gen;
+        if (!s_running || gen != s_gen) {
             continue;
         }
-        if (cp >= 0x4e00 && cp <= 0x9fff) {
-            return true;
-        }
+        xStreamBufferReset(s_pcm);
+        do {
+            s_failed = !fetch(gen);
+        } while (continue_or_stop(gen));
     }
-    return false;
-}
-
-/* Runs on an internal-RAM stack. esp_partition_mmap turns the cache off while
- * it rewrites the flash map. The chat task's stack is in PSRAM, which is
- * unreachable with the cache off, so doing this there resets the chip. */
-static void map_voice(void)
-{
-    const esp_partition_t *part =
-        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "voice_data");
-    if (!part || part->size < VOICE_BYTES) {
-        ESP_LOGW(TAG, "no voice_data partition; replies stay on screen");
-        s_failed = true;
-        return;
-    }
-    const void *map = NULL;
-    esp_partition_mmap_handle_t mapped;
-    if (esp_partition_mmap(part, 0, MAP_BYTES, ESP_PARTITION_MMAP_DATA, &map, &mapped) != ESP_OK ||
-        !map || memcmp(map, "xiaole", 6) != 0) {
-        ESP_LOGW(TAG, "voice data could not be mapped");
-        s_failed = true;
-        return;
-    }
-    esp_tts_voice_t *voice = esp_tts_voice_set_init(&esp_tts_voice_template, (void *)map);
-    s_tts = voice ? esp_tts_create(voice) : NULL;
-    if (!s_tts) {
-        ESP_LOGW(TAG, "voice engine failed to start");
-        s_failed = true;
-        return;
-    }
-    s_ready = true;
-    ESP_LOGI(TAG, "onboard voice ready, internal %u, psram %u",
-             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
-}
-
-static void map_task(void *arg)
-{
-    SemaphoreHandle_t done = arg;
-    map_voice();
-    xSemaphoreGive(done);
-    vTaskDeleteWithCaps(NULL);
-}
-
-static bool ensure(void)
-{
-    if (s_ready) {
-        return true;
-    }
-    if (s_failed) {
-        return false;
-    }
-    StaticSemaphore_t buf;
-    SemaphoreHandle_t done = xSemaphoreCreateBinaryStatic(&buf);
-    if (xTaskCreatePinnedToCoreWithCaps(map_task, "tts_map", 8192, done, 5, NULL, 0,
-                                        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) != pdPASS) {
-        ESP_LOGW(TAG, "no internal stack for the voice; replies stay on screen");
-        s_failed = true;
-        return false;
-    }
-    if (xSemaphoreTake(done, pdMS_TO_TICKS(8000)) != pdTRUE) {
-        ESP_LOGW(TAG, "voice mapping timed out");
-        s_failed = true;
-        return false;
-    }
-    return s_ready;
 }
 
 bool muse_speak_begin(const char *utf8)
 {
-    s_utt_done = true;
-    s_hold_n = s_hold_off = 0;
-    if (!utf8 || !utf8[0] || !has_cjk(utf8) || !ensure()) {
+    if (!utf8 || !utf8[0] || !muse_settings_azure_ready()) {
         return false;
     }
-    esp_tts_stream_reset(s_tts);
-    if (!esp_tts_parse_chinese(s_tts, utf8)) {
-        ESP_LOGW(TAG, "could not speak this reply; showing it instead");
-        return false;
+    if (!s_task) {
+        s_lock = xSemaphoreCreateMutex();
+        uint8_t *ring = heap_caps_malloc(PCM_RING + 1, MALLOC_CAP_SPIRAM);
+        StaticStreamBuffer_t *state = heap_caps_malloc(sizeof(*state), MALLOC_CAP_SPIRAM);
+        if (!s_lock || !ring || !state) {
+            return false;
+        }
+        s_pcm = xStreamBufferCreateStatic(PCM_RING, 2, ring, state);
+        if (!s_pcm || xTaskCreatePinnedToCoreWithCaps(worker, "azure_tts", HTTP_STACK, NULL, 4, &s_task,
+                                                      tskNO_AFFINITY, MALLOC_CAP_SPIRAM) != pdPASS) {
+            s_task = NULL;
+            return false;
+        }
     }
-    s_utt_done = false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_gen++;
+    s_running = true;
+    s_failed = false;
+    size_t n = strnlen(utf8, TEXT_CAP);
+    while (n && ((uint8_t)utf8[n] & 0xC0) == 0x80) {
+        n--;
+    }
+    memcpy(s_text, utf8, n);
+    s_text[n] = '\0';
+    s_next[0] = '\0';
+    if (s_pcm) {
+        xStreamBufferReset(s_pcm);
+    }
+    xSemaphoreGive(s_lock);
+    xTaskNotifyGive(s_task);
     return true;
 }
 
-int muse_speak_take(int16_t *dst, int max_samples)
+size_t muse_speak_more(const char *utf8)
 {
-    int out = 0;
-    while (out < max_samples) {
-        if (s_hold_off >= s_hold_n) {
-            if (s_utt_done || !s_tts) {
-                break;
-            }
-            int len = 0;
-            short *pcm = esp_tts_stream_play(s_tts, &len, SPEAK_SPEED);
-            if (len <= 0 || !pcm) {
-                s_utt_done = true;
-                break;
-            }
-            if (len > s_hold_cap) {
-                int16_t *grown = heap_caps_realloc(s_hold, (size_t)len * sizeof(int16_t),
-                                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-                if (!grown) {
-                    s_utt_done = true;
-                    break;
-                }
-                s_hold = grown;
-                s_hold_cap = len;
-            }
-            memcpy(s_hold, pcm, (size_t)len * sizeof(int16_t));
-            s_hold_n = len;
-            s_hold_off = 0;
-        }
-        int n = s_hold_n - s_hold_off;
-        if (n > max_samples - out) {
-            n = max_samples - out;
-        }
-        memcpy(dst + out, s_hold + s_hold_off, (size_t)n * sizeof(int16_t));
-        s_hold_off += n;
-        out += n;
+    if (!utf8 || !utf8[0] || !s_lock) {
+        return 0;
     }
-    return out;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    size_t n = 0;
+    /* One sentence ahead only. Appending here would glue the rest of a long
+     * reply into the next request, and Azure then waits before any audio. */
+    if (s_running && !s_next[0]) {
+        size_t have = strlen(s_next);
+        n = strnlen(utf8, TEXT_CAP - have);
+        while (n && ((uint8_t)utf8[n] & 0xC0) == 0x80) {
+            n--;
+        }
+        if (have + n > TEXT_CAP) {
+            n = 0;
+        }
+        if (n) {
+            memcpy(s_next + have, utf8, n);
+            s_next[have + n] = '\0';
+        }
+    }
+    xSemaphoreGive(s_lock);
+    return n;
 }
 
-#else
-
-bool muse_speak_begin(const char *utf8)
+void muse_speak_cancel(void)
 {
-    (void)utf8;
-    return false;
+    if (s_lock) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+    }
+    s_gen++;
+    s_running = false;
+    s_next[0] = '\0';
+    if (s_lock) {
+        xSemaphoreGive(s_lock);
+    }
 }
 
 int muse_speak_take(int16_t *dst, int max_samples)
 {
-    (void)dst;
-    (void)max_samples;
-    return 0;
+    if (!s_pcm || max_samples <= 0) {
+        return 0;
+    }
+    size_t got = xStreamBufferReceive(s_pcm, dst, (size_t)max_samples * sizeof(int16_t), 0);
+    if (got >= sizeof(int16_t)) {
+        return (int)(got / sizeof(int16_t));
+    }
+    return s_running ? -1 : 0;
 }
-
-#endif

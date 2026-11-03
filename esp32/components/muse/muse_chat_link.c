@@ -885,6 +885,11 @@ muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap)
     return ev.type;
 }
 
+bool muse_hatch_turn_drained(void)
+{
+    return false;
+}
+
 bool muse_hatch_turn_caption(size_t played, char *out, size_t cap)
 {
     (void)played;   /* no speech: the reply's page follows the reading pace */

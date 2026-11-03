@@ -600,8 +600,8 @@ void muse_pixel_render(const muse_pose_t *p)
     case 2: /* hmm, small flat offset */
         stroke(mx * U - mw * 0.4f, my * U, mx * U + mw * 0.2f, my * U - 0.3f * U, 0.6f * U, mouthc, 1, false);
         break;
-    case 3: /* talk */
-        ellipse(mx * U, my * U, mw * 0.5f, clampf(mouth_open, 0.15f, 1.4f) * U * 1.6f, mouthc, 1);
+    case 3: /* talk: wider than the listening O, from a slit to a tall opening */
+        ellipse(mx * U, my * U, mw * 0.72f, clampf(mouth_open, 0.12f, 1.2f) * mw, mouthc, 1);
         break;
     case 4: /* flat */
         stroke(mx * U - mw * 0.5f, my * U, mx * U + mw * 0.5f, my * U, 0.6f * U, mouthc, 1, false);

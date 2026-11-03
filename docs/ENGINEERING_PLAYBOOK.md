@@ -52,23 +52,56 @@ Sound-source localization is DEMO-CONFIRMED as a capability. The implementation 
 
 Current xiaole speech is PROTOTYPE.
 
+## Validation levels
+
+Human involvement should be minimized. The product plan owns the milestone list. This section owns how a milestone is judged.
+
+| Level | Meaning |
+|---|---|
+| L0 — Automated | Build, compile, static checks, assertions, known outputs, and state or timing checks that do not need a person. |
+| L1 — Runtime observable | Serial logs, measured latency, sensor values, tool responses, state transitions, motion targets, and audio start or stop events from the device. |
+| L2 — Human | Only when the requirement is subjective or physical: natural voice, readable text, avatar personality, wake usability, first-time servo safety, a physical stimulus, motion smoothness, or dance sync. |
+
+Use L0 first. Use L1 when the hardware or the running system is the evidence. Use L2 only when automation cannot meaningfully judge the requirement. Never ask a person to verify a condition that logs, timing, source, or an automated check can establish.
+
+L0 and L1 pass before any human procedure. The procedure is narrow. Name the actions and the only reports wanted. "Try it and tell me if it works" is not a test.
+
+Pass criteria are measurable. "Works," "better," "feels faster," and "looks okay" do not pass a milestone. A subjective note may sit beside a measured pass. It does not replace it.
+
+A refined milestone records: goal, user-visible behavior, dependencies, expected scope, L0, L1, L2 only if needed, pass criteria, regression criteria, evidence to record, and a Git checkpoint. Phase 2–7 entries in `PRODUCT_PLAN.md` are skeletons until that phase is activated.
+
+## Where milestones live
+
+`PRODUCT_PLAN.md` owns the roadmap, including later-phase skeletons.
+
+`PROJECT_STATUS.md` tracks the active sprint, the active milestone, the immediate next action, and blockers. Do not copy the future-phase skeleton into it.
+
+M1–M7 are the Conversation UX Foundation sprint only. Later work uses phase-scoped IDs (`P2-M1`, `P3-M1`, and so on).
+
+When a later phase becomes active:
+
+1. Review that phase's skeleton.
+2. Refine its milestones.
+3. Define exact measurable pass criteria.
+4. Move only the active milestone into `PROJECT_STATUS.md`.
+
 ## Standard milestone lifecycle
 
 1. User-visible goal
 2. Current baseline
 3. Relevant references
 4. Questions and hypotheses
-5. Test or instrumentation plan
+5. Test or instrumentation plan, with L0, L1, and L2 called out
 6. Expected files to change
 7. Smallest implementation
-8. Build
-9. Flash and run
-10. Test
-11. Compare against pass criteria
+8. Build and other L0 checks
+9. Flash and run only when L1 evidence is required
+10. Compare logs and checks against pass criteria
+11. Human procedure only if L2 is required and L0/L1 already passed
 12. Regression test
 13. Record learning
 14. Record an architecture decision if one was made
-15. Update `PROJECT_STATUS.md`
+15. Update `PROJECT_STATUS.md` for the active milestone only
 16. Git checkpoint after the milestone passes
 
 ## Architecture feedback process

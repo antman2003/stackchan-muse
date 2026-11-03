@@ -71,6 +71,7 @@ extern "C" {
 #include "muse_settings.h"
 #include "muse_latency.h"
 #include "muse_speak.h"
+#include "muse_state.h"
 #include "muse_wifi.h"
 }
 #include "muse_chat_priv.h"
@@ -202,8 +203,10 @@ struct msg_t {
     char tail[128];          /* its last characters, for the caption */
     bool done;
     tts_t tts;
+    size_t voiced;           /* bytes already given to speech */
+    size_t ready;            /* bytes that end on a sentence boundary, or the whole text once done */
     uint32_t pcm_start;      /* where its speech starts in the reply audio */
-    uint32_t pcm_frames;     /* how long it is; 0 until the MP3 has all arrived */
+    uint32_t pcm_frames;     /* how long it is; 0 until the speech has all been played */
 };
 
 struct resampler_t {
@@ -960,6 +963,7 @@ static void turn_finish(void)
     s_turn.tts_msg = -1;
     s_turn.silent = false;
     s_turn.onboard = false;
+    muse_speak_cancel();
     s_turn.mp3_len = 0;
 }
 
@@ -1346,6 +1350,22 @@ static void append_text(msg_t &m, const char *text)
     strlcat(m.tail, text, sizeof(m.tail));
 }
 
+/* One Azure request for the finished reply, so playback does not pause between sentences. */
+static void note_speakable(msg_t &m)
+{
+    if (s_turn.text || !s_turn.texts || !m.done) {
+        return;
+    }
+    const char *full = s_turn.texts + (&m - s_turn.msgs) * TEXT_MAX;
+    size_t stored = strnlen(full, TEXT_MAX - 1);
+    if (stored > m.ready) {
+        m.ready = stored;
+    }
+    if (m.tts == TTS_NONE && m.ready > m.voiced) {
+        m.tts = TTS_QUEUED;
+    }
+}
+
 /*
  * Shows a reply that hasn't started speaking: its opening lines, which the
  * speech starts with, so they can be read while the audio is on its way.
@@ -1389,9 +1409,7 @@ static void message_done(int i, const char *final_text)
     if (!m.len && final_text && final_text[0]) {
         append_text(m, final_text);
     }
-    if (m.len && m.tts == TTS_NONE) {
-        m.tts = TTS_QUEUED;
-    }
+    note_speakable(m);
     ESP_LOGI(TAG, "message %s done (%u chars)", m.id, (unsigned)m.len);
 }
 
@@ -1509,6 +1527,61 @@ static void on_chat_ack(stream_t *s)
 
 /* ---- Turn: speech ---- */
 
+/* Markdown markers are not prose. Xiaoxiao reads '*' aloud as 星号. */
+static bool markdown_mark(const unsigned char *p, size_t n)
+{
+    if (n == 1 && (*p == '*' || *p == '_' || *p == '`' || *p == '~' || *p == '#' || *p == '|')) {
+        return true;
+    }
+    return n == 3 && (!memcmp(p, "\xEF\xBC\x8A", 3) || !memcmp(p, "\xEF\xBC\x83", 3));
+}
+
+static size_t strip_markdown(const char *in, size_t n, char *out)
+{
+    size_t o = 0;
+    for (size_t i = 0; i < n;) {
+        unsigned char c = (unsigned char)in[i];
+        size_t bytes = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+        if (i + bytes > n) {
+            break;
+        }
+        if (!markdown_mark((const unsigned char *)in + i, bytes)) {
+            memcpy(out + o, in + i, bytes);
+            o += bytes;
+        }
+        i += bytes;
+    }
+    out[o] = '\0';
+    return o;
+}
+
+static size_t submit_slice(msg_t &m, bool first)
+{
+    const char *full = s_turn.texts + (&m - s_turn.msgs) * TEXT_MAX;
+    size_t n = m.ready - m.voiced;
+    if (n > 900) {
+        n = 900;
+    }
+    while (n && ((unsigned char)full[m.voiced + n] & 0xC0) == 0x80) {
+        n--;
+    }
+    if (!n) {
+        return 0;
+    }
+    char slice[901];
+    size_t spoken = strip_markdown(full + m.voiced, n, slice);
+    if (!spoken) {
+        m.voiced += n;   /* this sentence was only markers */
+        return n;
+    }
+    bool accepted = first ? muse_speak_begin(slice) : muse_speak_more(slice) == spoken;
+    if (!accepted) {
+        return 0;
+    }
+    m.voiced += n;
+    return n;
+}
+
 static void start_tts(void)
 {
     if (s_turn.tts_msg >= 0) {
@@ -1536,17 +1609,17 @@ static void start_tts(void)
          */
         const char *said = s_turn.texts ? s_turn.texts + i * TEXT_MAX : nullptr;
         if (said && said[0]) {
-            /* T4 is the request, before xiaole mapping and synthesis inside begin. */
+            /* T4 is the request, before synthesis inside begin. */
             muse_latency_mark(M1_T4, "tts_requested");
         }
-        if (said && said[0] && muse_speak_begin(said)) {
+        if (said && said[0] && submit_slice(m, true)) {
             m.pcm_start = s_turn.pcm_out;
             m.pcm_frames = 0;
             m.tts = TTS_ACTIVE;
             s_turn.tts_msg = i;
             s_turn.silent = false;
             s_turn.onboard = true;
-            ESP_LOGI(TAG, "speaking message %s (%u chars)", m.id, (unsigned)m.len);
+            ESP_LOGI(TAG, "speaking message %s (%u/%u bytes)", m.id, (unsigned)m.voiced, (unsigned)m.len);
             show_reply_start(m);
             return;
         }
@@ -1615,7 +1688,10 @@ static void speak_onboard(void)
         if (n > 0) {
             muse_latency_mark(M1_T5, "first_pcm");
         }
-        if (n <= 0) {
+        if (n < 0) {
+            return;
+        }
+        if (n == 0) {
             m.pcm_frames = s_turn.pcm_out - m.pcm_start;
             m.tts = TTS_FINISHED;
             s_turn.tts_msg = -1;
@@ -2194,19 +2270,98 @@ extern "C" muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap)
     return MUSE_HATCH_EV_NONE;
 }
 
+extern "C" bool muse_hatch_turn_drained(void)
+{
+    if (s_turn.tts_msg >= 0 || xStreamBufferBytesAvailable(s_out) > 0) {
+        return false;
+    }
+    bool any = false;
+    for (int i = 0; i < s_turn.nmsgs; i++) {
+        tts_t t = s_turn.msgs[i].tts;
+        if (t == TTS_QUEUED || t == TTS_ACTIVE) {
+            return false;
+        }
+        if (t == TTS_FINISHED) {
+            any = true;
+        }
+    }
+    return any;
+}
+
+static size_t utf8_bytes(const char *p)
+{
+    unsigned char c = (unsigned char)*p;
+    if (!c) {
+        return 0;
+    }
+    return c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+}
+
+static void utf8_drop_char(char *s)
+{
+    size_t n = strlen(s);
+    size_t i = utf8_bytes(s);
+    if (i > n) {
+        i = n;
+    }
+    memmove(s, s + i, n - i + 1);
+}
+
+static void tail_append(char *buf, size_t cap, const char *s, size_t n)
+{
+    size_t have = strlen(buf);
+    if (n >= cap) {
+        s += n - (cap - 1);
+        n = cap - 1;
+        while (n && ((unsigned char)*s & 0xC0) == 0x80) {
+            s++;
+            n--;
+        }
+        memcpy(buf, s, n);
+        buf[n] = '\0';
+        return;
+    }
+    while (have && have + n >= cap) {
+        utf8_drop_char(buf);
+        have = strlen(buf);
+    }
+    if (have + n >= cap) {
+        n = cap - 1 - have;
+    }
+    memcpy(buf + have, s, n);
+    buf[have + n] = '\0';
+}
+
+static size_t ticker_reached(const char *t, size_t at)
+{
+    const char *p = t;
+    const char *end = t;
+    while (*p) {
+        size_t bytes = utf8_bytes(p);
+        if (!bytes) {
+            break;
+        }
+        end = p + bytes;
+        if ((size_t)(end - t) > at) {
+            break;
+        }
+        p += bytes;
+    }
+    return (size_t)(end - t);
+}
+
 extern "C" bool muse_hatch_turn_caption(size_t played, char *out, size_t cap)
 {
-    /* The message being spoken: the last one whose speech has started. */
-    const msg_t *m = nullptr;
-    const char *text = nullptr;
+    /* All messages whose speech has started, as one ticker: a new sentence
+     * enters from the right instead of replacing the previous line. */
+    int last = -1;
     for (int i = 0; i < s_turn.nmsgs && s_turn.texts; i++) {
         const msg_t &c = s_turn.msgs[i];
         if (c.tts >= TTS_ACTIVE && c.len && c.pcm_start <= played) {
-            m = &c;
-            text = s_turn.texts + i * TEXT_MAX;
+            last = i;
         }
     }
-    if (!m) {
+    if (last < 0) {
         /* Nothing said yet: the reply's opening page, to read while the speech is on its way. */
         for (int i = 0; i < s_turn.nmsgs && s_turn.texts; i++) {
             if (s_turn.msgs[i].len) {
@@ -2215,14 +2370,60 @@ extern "C" bool muse_hatch_turn_caption(size_t played, char *out, size_t cap)
         }
         return false;
     }
-    size_t len = strlen(text);
-    uint32_t frames = m->pcm_frames ? m->pcm_frames : (uint32_t)(len * MIC_RATE / SPEECH_CHARS_PER_S);
-    size_t at = frames ? (size_t)((uint64_t)(played - m->pcm_start) * len / frames) : 0;
-    if (at >= len) {
-        at = len ? len - 1 : 0;
+
+    char merged[MUSE_CAPTION_MAX];
+    merged[0] = '\0';
+    size_t pad = 0;
+    for (int i = 0; i <= last; i++) {
+        const char *text = s_turn.texts + i * TEXT_MAX;
+        size_t len = strlen(text);
+        size_t take = len;
+        if (i == last) {
+            const msg_t &m = s_turn.msgs[i];
+            if (m.voiced && m.voiced < len && !m.pcm_frames) {
+                len = m.voiced;   /* audio so far covers the sentences already sent */
+            }
+            uint32_t frames = m.pcm_frames ? m.pcm_frames : (uint32_t)(len * MIC_RATE / SPEECH_CHARS_PER_S);
+            size_t pos = played > m.pcm_start ? played - m.pcm_start : 0;
+            if (m.pcm_frames && pos > m.pcm_frames) {
+                pad = (size_t)((uint64_t)(pos - m.pcm_frames) * SPEECH_CHARS_PER_S / MIC_RATE);
+            } else {
+                size_t at = frames ? (size_t)((uint64_t)pos * len / frames) : 0;
+                if (at >= len) {
+                    at = len ? len - 1 : 0;
+                }
+                take = ticker_reached(text, at);
+            }
+        }
+        tail_append(merged, sizeof(merged), text, take);
     }
 
-    return muse_hatch_caption_at(text, at, out, cap);
+    int cols, lines;
+    muse_state_page(true, &cols, &lines);
+    size_t leave = (size_t)(cols > 0 ? cols + 1 : 17);
+    if (pad > leave) {
+        out[0] = '\0';
+        return false;
+    }
+    size_t at = strlen(merged);
+    at = at ? at - 1 : 0;
+    if (!muse_hatch_caption_at(merged, at, out, cap) && !pad) {
+        return false;
+    }
+    static const char ideo[] = "\xE3\x80\x80";   /* U+3000, ~one CJK cell */
+    for (size_t i = 0; i < pad; i++) {
+        size_t n = strlen(out);
+        while (n && n + sizeof(ideo) > cap) {
+            utf8_drop_char(out);
+            n = strlen(out);
+        }
+        if (n + sizeof(ideo) > cap) {
+            break;
+        }
+        memcpy(out + n, ideo, 3);
+        out[n + 3] = '\0';
+    }
+    return out[0] != '\0';
 }
 
 extern "C" size_t muse_hatch_turn_read(int16_t *pcm, size_t frames, int wait_ms)
