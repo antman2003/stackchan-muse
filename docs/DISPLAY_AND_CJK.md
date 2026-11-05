@@ -6,7 +6,7 @@
 
 ## Status
 
-Readable mixed Chinese and English conversation display is **not finished**.
+2026-11-04. CoreS3 captions use the linked 20 px font `muse_font_cjk_20` as one scrolling line. Newlines stay in that line. The left edge may clip part of a glyph, while the ticker copies whole UTF-8 characters. `P2-M1` uses this behavior. The research below is the older paging plan and still says the font is outside the build.
 
 What exists:
 

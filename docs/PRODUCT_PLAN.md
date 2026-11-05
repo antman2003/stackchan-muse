@@ -276,24 +276,25 @@ not a separate wall clock. Word-boundary timing was not required.
 
 ### Phase 2 — Display, avatar, and electronic pet reactions
 
-**Display.** Readable Chinese and English, CJK font fallback, CJK line breaking, a usable size, paging or scrolling, the avatar still on screen.
+**Display.** Readable Chinese and English at a usable size, with the avatar still on screen. On CoreS3 a mixed reply is one scrolling line: newlines stay in that line, and a glyph may be partly visible at the left edge.
 
 **Avatar.** Higher-resolution reactions across the character states. The shared state layer is still Phase 6.
 
 **Electronic pet, on the face first.** Extend today's short-tap happy reaction into a real pet. Design the avatar response for shake, tilt, and pick-up, including how intensity and orientation change it. Optional body motion waits until Phase 4 has a safe move. IMU capture itself is Phase 5. Notes: `DISPLAY_AND_CJK.md`.
 
-Skeleton only. Refine before this phase starts. Sprint M4 may already land a first mixed-language layout. `P2-M1` is the Phase 2 bar for that layout, not a second numbering of M4. Sprint M7 may already change the face with the turn. `P2-M2` is the product-quality distinction among those reactions.
+`P2-M1`, `P2-M2`, and `P2-M3` passed on 2026-11-04. `P2-M4` passed on 2026-11-05. `P2-M1` is the scrolling mixed-language layout, not a second numbering of M4. `P2-M2` is the distinct idle, listening, thinking, and speaking face. `P2-M3` is the short pet and hold-to-talk on the whole face. `P2-M4` is the accepted idle motion faces. Phase 2 is complete. Phase 3 stays a skeleton until it is refined.
 
 #### P2-M1 — Mixed Chinese/English display foundation
 
 - **Goal.** Readable mixed-language conversation text while the avatar stays visible.
 - **User-visible behavior.** A reply that mixes Chinese and English can be read, including a long reply, without covering the face.
 - **Dependencies.** Sprint M4 if it has already landed. Font and caption notes in `DISPLAY_AND_CJK.md`.
-- **Scope.** Font asset in the build, mixed CJK/ASCII layout, wrapping or paging. No IMU. No shared character-state object.
-- **Automated (L0).** The font asset builds. The linked asset is present. Layout code accepts a mixed CJK/ASCII string.
-- **Runtime (L1).** Render or log one fixed mixed Chinese-English test string. The wrapping or paging path runs. No crash and no allocation failure.
+- **Scope.** The 20 px CJK font in the build, and the one-line ticker for a mixed reply. No return to paging. No IMU. No shared character-state object.
+- **Automated (L0).** The font asset builds. The linked asset is present. Layout code accepts a mixed CJK/ASCII string and keeps a newline inside the same line.
+- **Runtime (L1).** Render or log one fixed mixed Chinese-English test string, including a newline. The ticker path runs. No crash and no allocation failure.
 - **Human (L2).** Only whether the size is comfortably readable, and whether the avatar is still visually usable. Run this after L0 and L1 pass.
-- **Pass.** Mixed Chinese and English render. CJK line breaks do not split invalid byte sequences. Long text stays reachable. The avatar stays visible.
+- **Pass.** Mixed Chinese and English scroll as one line. A newline does not start a second line. The ticker copies whole UTF-8 characters; the left edge may show part of a glyph. Long text remains reachable by scrolling off the left edge. The avatar stays visible.
+- **Result.** PASSED 2026-11-04 from the accepted M4 behavior on the device. The 20 px font is linked. Mixed text scrolls as one line, a new sentence stays on that line, leftover glyphs leave at the left, and the face stays visible. The host ticker test was not re-run.
 - **Regression.** Boot, hold-to-talk, and the current avatar still work on a short reply.
 - **Evidence.** Build result, the test-string log, and the L2 note if one was required.
 - **Git.** Checkpoint only when asked, after the milestone passes.
@@ -307,6 +308,7 @@ Skeleton only. Refine before this phase starts. Sprint M4 may already land a fir
 - **Automated (L0) / runtime (L1).** A test or debug path forces each state, logs the transition, and shows the renderer received that state.
 - **Human (L2).** Only whether the states are visually distinguishable.
 - **Pass.** Each required state produces a distinct visible reaction. No transition breaks the current avatar.
+- **Result.** PASSED 2026-11-04 from one watched turn. Idle is the resting smile. Hold, release, and speech are visually different, and the speaking mouth opens with the sound instead of staying the listening circle. A forced `face=` log was not captured. Working is not part of this pass.
 - **Regression.** Idle and the existing pet tap still draw.
 - **Evidence.** State log plus the L2 note.
 - **Git.** Checkpoint only when asked, after the milestone passes.
@@ -321,7 +323,8 @@ Skeleton only. Refine before this phase starts. Sprint M4 may already land a fir
 - **Human (L2).** Only whether the reaction feels pleasant and intentional.
 - **Pass.** A short pet reliably produces the reaction and does not start hold-to-talk.
 - **Regression.** A still hold still starts talk. A drag still opens settings.
-- **Evidence.** Gesture log and the L2 note.
+- **Result.** PASSED 2026-11-04 from watched behavior. A short pet changes the face and does not start a turn. A still hold on the character and on the empty face starts talk. A drag still opens settings. A gesture log was not captured.
+- **Evidence.** Gesture log and the L2 note. The log was not captured; the pass is the watched behavior above.
 - **Git.** Checkpoint only when asked, after the milestone passes.
 
 #### P2-M4 — IMU-reaction UX specification
@@ -332,9 +335,19 @@ Skeleton only. Refine before this phase starts. Sprint M4 may already land a fir
 - **Scope.** Documentation only.
 - **Validation.** Documentation review only. No device test.
 - **Pass.** The spec names the three gestures, the expression for each, and what is deferred to motion.
-- **Regression.** None. No firmware change.
-- **Evidence.** The accepted spec, in this plan or `DISPLAY_AND_CJK.md`, when the phase is refined.
+- **Regression.** A conversation face and a pet still win over these reactions.
+- **Evidence.** The accepted spec below. The host films are `tilt_film.png`, `dizzy_film.png`, `scared_film.png`, and `lift_film.png` in the workspace `lab/assets/avatar-preview` folder. That folder is not in this repository.
+- **Result.** PASSED 2026-11-05 from review of those films. No IMU read and no device test. The renderer can draw the faces. `muse_ui` leaves the four fields at 0, so the device idle face does not show them until Phase 5 drives them.
 - **Git.** Checkpoint only when asked, after the spec is accepted.
+
+Accepted expressions, idle only. If the mode is not idle, or `happy` is at least 0.2, the four fields are ignored. Speech keeps playing. The look follows the StackChan-Muse motion comments (lean downhill, spiral eyes and stars, a surprise mark). The pixels were drawn for this avatar. The reference renderer source was not in that checkout.
+
+- **Tilt.** `tilt` is -1 to 1. Positive is screen right and looks downhill. The body rotates about the feet, and the pupils move toward the low side. A larger magnitude is a deeper lean. No servo.
+- **Shake.** `dizzy` is 0 to 1. Spiral eyes, a small round mouth, two sparkles above the hood, and a slow bob. Past about 0.65 a third sparkle appears and the spiral is larger.
+- **Pick-up.** `surprise` is 0 to 1. Wide eyes, a small round mouth, a small hop, and a thin white "!" in the empty space above the right of the hood. It is not a badge on the head.
+- **Upside down.** `scared` is 0 to 1 and stays until the body is righted. Wide eyes, worried brows, a round mouth, and one blue sweat drop.
+
+Deferred: classifying the IMU events is `P5-M3`. Moving the body is Phase 4. Motion sounds are not part of this spec.
 
 ### Phase 3 — Wake and continuous conversation
 

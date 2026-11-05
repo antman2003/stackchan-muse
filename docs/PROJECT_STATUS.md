@@ -4,13 +4,15 @@ Where we are now. Update this file when a milestone starts, blocks, or passes. T
 
 ## Current sprint
 
-Conversation UX Foundation
+Phase 2 complete. Phase 3 is not refined and is not started.
 
 ## Current milestone
 
-**DEFERRED**
+**PASSED**
 
-M8 — encrypt the Azure key in NVS. Deferred until the later phases are stable. The plaintext key stays on this ESP32. Someone without the board does not get it, and `git push` does not upload the key, region, Wi-Fi credentials, or NVS. The rest of the Conversation UX Foundation is done.
+P2-M4 — IMU-reaction UX specification, passed 2026-11-05. Tilt leans and looks downhill, shake uses spiral eyes and sparkles, and pick-up uses wide eyes plus a thin "!". Upside down uses worried brows and one sweat drop. These are idle faces only. No IMU read and no device test. Next is to refine Phase 3 before any session work.
+
+M8 — encrypt the Azure key in NVS. Deferred until the later phases are stable. The plaintext key stays on this ESP32. Someone without the board does not get it, and `git push` does not upload the key, region, Wi-Fi credentials, or NVS.
 
 M1 — PASSED. T0–T7 are on the existing chat turn. T7 in firmware is a playback-write proxy, not physical audible onset.
 
@@ -29,11 +31,19 @@ M5 — PASSED 2026-11-03 as a home prototype. Azure raw 16 kHz PCM plays through
 
 M7 — PASSED 2026-11-03 by watching one turn. Captions stay with playback and show before speech. Hold and release faces were already distinct. The speaking mouth was the same circle as listening; it is now a wider opening that grows with level. No new T0–T7 log was taken.
 
+P2-M1 — PASSED 2026-11-04. Mixed captions scroll as one line. A newline stays on that line. The left edge may clip part of a glyph. The face stays visible.
+
+P2-M2 — PASSED 2026-11-04. Idle, listening, thinking, and speaking look different. The speaking mouth opens with the sound. A forced `face=` log was not captured.
+
+P2-M3 — PASSED 2026-11-04. A short pet changes the face and does not start a turn. Hold-to-talk works on the character and on the empty face. A drag still opens settings. A gesture log was not captured.
+
+P2-M4 — PASSED 2026-11-05. The four idle motion faces are specified and accepted from the host films. The device does not show them yet.
+
 ## Overall status
 
-M8 DEFERRED
+Phase 2 is complete. P2-M4 PASSED 2026-11-05 from the accepted films. No IMU read and no device test.
 
-M6 is accepted with its limit: the Muse text wait was not shortened. M8 stays deferred. The plaintext Azure key on this ESP32 is an accepted physical risk.
+P2-M1 through P2-M4 passed. M6 is accepted with its limit: the Muse text wait was not shortened. M8 stays deferred. The plaintext Azure key on this ESP32 is an accepted physical risk.
 
 ## Last known-good product commit
 
@@ -51,7 +61,7 @@ These behaviors are the known-good checklist. "Working" here means the behavior 
 | Muse pairing | yes | yes, for this baseline |
 | Wi-Fi | yes | yes, for this baseline |
 | Display | yes | yes, for bringing up the UI |
-| Custom avatar | yes | no — not the final expressive face |
+| Custom avatar | yes | no — idle motion faces are specified; the device does not drive them yet |
 | Touch hold-to-talk | yes | yes, as the current talk control |
 | Azure Speech playback | yes | prototype — user accepted the voice; latency table not taken |
 | Chinese/English captions | yes | prototype — playback-proportional scrolling, not word timing |
@@ -220,7 +230,7 @@ Recorded as ADR-017. Hearing an interruption and cancelling the action remain se
 
 ## Next action
 
-M8 stays deferred until the later phases are stable. Do not enable NVS encryption on this board unless asked again. The next product work is Phase 2 when that phase is chosen.
+Phase 2 is complete. P2-M4 PASSED 2026-11-05 from the accepted films. Next is to refine Phase 3 before any session work. M8 stays deferred.
 
 ## Blockers
 
@@ -239,4 +249,4 @@ None.
 
 ## Last updated
 
-2026-11-03. M7 PASSED by one watched turn. M8 is deferred until the later phases are stable. The plaintext Azure key on this ESP32 is an accepted physical risk. Word-boundary timing stays out of scope.
+2026-11-05. Phase 2 is complete. P2-M4 PASSED from the accepted films. No IMU read and no device test. Next is to refine Phase 3. M8 stays deferred. The plaintext Azure key on this ESP32 is an accepted physical risk.

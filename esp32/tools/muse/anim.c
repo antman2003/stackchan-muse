@@ -39,6 +39,10 @@ typedef struct {
     float start_mode_t;     /* mode_t at the first recorded frame */
     bool talky;             /* drive `level` like live speech */
     bool pet;               /* play a happy reaction partway through */
+    float dizzy0, dizzy1;   /* shake strength across the clip */
+    float tilt0, tilt1;     /* -1..1, screen-left to screen-right */
+    float scared;
+    float surprise;
 } anim_t;
 
 static const anim_t ANIMS[] = {
@@ -50,6 +54,11 @@ static const anim_t ANIMS[] = {
     { "happy", MUSE_MODE_IDLE, 3.0f, 9, .pet = true },
     { "off", MUSE_MODE_OFF, 2.0f, 0 },
     { "error", MUSE_MODE_ERROR, 3.0f, 0 },
+    /* Idle motion faces. A clip that changes from 0 to 1 shows the intensity. */
+    { "tilt", MUSE_MODE_IDLE, 3.0f, 4, .tilt0 = -1.0f, .tilt1 = 1.0f },
+    { "dizzy", MUSE_MODE_IDLE, 3.0f, 4, .dizzy0 = 0.25f, .dizzy1 = 1.0f },
+    { "scared", MUSE_MODE_IDLE, 2.0f, 4, .scared = 1.0f },
+    { "lift", MUSE_MODE_IDLE, 2.0f, 4, .surprise = 1.0f },
 };
 
 /* Bursty syllable-like envelope in 0..1. */
@@ -99,12 +108,17 @@ int main(int argc, char **argv)
         int warm = (int)(WARMUP / DT + 0.5f);
         for (int i = -warm; i < frames; i++) {
             float rt = i * DT;      /* seconds into the recording */
+            float u = (i < 0 || frames <= 1) ? 0.0f : (float)i / (float)(frames - 1);
             muse_pose_t p = {
                 .mode = an->mode,
                 .t = base + rt,
                 .mode_t = an->start_mode_t + rt,
                 .level = an->talky ? speech_level(rt) : 0,
                 .happy = an->pet ? happiness(rt - 0.5f) : 0,
+                .dizzy = an->dizzy0 + (an->dizzy1 - an->dizzy0) * u,
+                .tilt = an->tilt0 + (an->tilt1 - an->tilt0) * u,
+                .scared = an->scared,
+                .surprise = an->surprise,
             };
             /* Modes that start at 0 hold their first frame during warm-up. */
             if (p.mode_t < 0) {

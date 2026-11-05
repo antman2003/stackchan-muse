@@ -38,6 +38,10 @@ typedef struct {
     float mode_t;    /* seconds in current mode */
     float level;     /* 0..1 live audio level */
     float happy;     /* 0..1 pet reaction */
+    float dizzy;     /* 0..1 shake: spiral eyes, stars, a wobble. Idle only. */
+    float tilt;      /* -1..1 lean and look downhill. + is screen right. Idle only. */
+    float scared;    /* 0..1 upside down or tipped over: wide eyes, O mouth, sweat. Idle only. */
+    float surprise;  /* 0..1 picked up: a hop and a "!". Idle only. */
 } muse_pose_t;
 
 /* Accent colour of a mode (for the surrounding UI), as 0xRRGGBB. */

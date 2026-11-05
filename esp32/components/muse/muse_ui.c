@@ -452,6 +452,7 @@ static bool s_hold_track;
 static bool s_hold_moved;
 static bool s_hold_talking;
 static bool s_hold_settled;
+static uint8_t s_hold_away;   /* frames the finger has stayed outside the hold box */
 static lv_point_t s_hold_origin;
 static lv_point_t s_hold_point;
 static uint32_t s_hold_at;
@@ -477,6 +478,20 @@ static bool face_settled(void)
         return true;
     }
     return lv_tileview_get_tile_active(s_tv) == s_face && LV_ABS(lv_obj_get_scroll_x(s_tv)) < SWIPE_PX;
+}
+
+/* A press outside the character hits the scrolling page. Freeze that scroll until
+ * the finger actually moves, or the hold is cancelled before it can start talk. */
+static void hold_scroll(bool allow)
+{
+    if (!s_tv || !s_face || lv_tileview_get_tile_active(s_tv) != s_face) {
+        return;
+    }
+    lv_obj_set_scroll_dir(s_tv, allow ? LV_DIR_RIGHT : LV_DIR_NONE);
+    /* A nudge in the first samples must not leave the page parked off the face. */
+    if (!allow && lv_obj_get_scroll_x(s_tv) != 0) {
+        lv_obj_scroll_to_x(s_tv, 0, LV_ANIM_OFF);
+    }
 }
 
 static bool touch_talk_place_ok(void)
@@ -511,23 +526,22 @@ static void touch_hold_tick(void)
     /* Keep a press across one missed sample. Only a real sample may start talk. */
     bool down = raw || (s_hold_down && s_hold_raw_at && lv_tick_elaps(s_hold_raw_at) < HOLD_GAP_MS);
 
-    if (s_hold_talking && !face_settled()) {
-        muse_input_touch_edges(MUSE_BTN_TALK_RELEASE);
-        s_hold_talking = false;
-        s_hold_track = false;
-    }
-
     if (down && !s_hold_down) {
         s_hold_track = touch_talk_place_ok();
         s_hold_moved = false;
         s_hold_talking = false;
         s_hold_settled = false;
+        s_hold_away = 0;
         s_hold_origin = s_hold_point = p;
         s_hold_at = lv_tick_get();
+        if (s_hold_track) {
+            hold_scroll(false);
+        }
         if (s_hold_track && s_speaker) {
             lv_point_t at = p;
             if (obj_within(lv_indev_search_obj(lv_screen_active(), &at), s_speaker)) {
                 s_hold_track = false;
+                hold_scroll(true);
             }
         }
     } else if (down && s_hold_track && !s_hold_talking) {
@@ -537,9 +551,13 @@ static void touch_hold_tick(void)
             if (held >= HOLD_SETTLE_MS) {
                 s_hold_settled = true;
             }
-        } else if (LV_ABS(p.x - s_hold_origin.x) > HOLD_MOVE_PX || LV_ABS(p.y - s_hold_origin.y) > HOLD_MOVE_PX
-                   || !face_settled()) {
-            s_hold_moved = true;
+        } else {
+            /* One bad sample must not end the hold. A real swipe stays outside the box. */
+            bool away = LV_ABS(p.x - s_hold_origin.x) > HOLD_MOVE_PX
+                        || LV_ABS(p.y - s_hold_origin.y) > HOLD_MOVE_PX;
+            s_hold_away = away ? (s_hold_away < 3 ? s_hold_away + 1 : 3) : 0;
+            s_hold_moved = s_hold_away >= 3;
+            hold_scroll(s_hold_moved);
         }
         s_hold_point = p;
         if (!s_hold_moved && raw && held >= HOLD_TALK_MS) {
@@ -558,6 +576,7 @@ static void touch_hold_tick(void)
             s_pet_at = lv_tick_get();
             muse_state_make_happy();
         }
+        hold_scroll(true);
     }
     s_hold_down = down;
 }
@@ -917,6 +936,7 @@ static void build_screen(void)
         lv_obj_set_style_bg_opa(s_tv, LV_OPA_COVER, 0);
         lv_obj_set_scrollbar_mode(s_tv, LV_SCROLLBAR_MODE_OFF);
         s_face = lv_tileview_add_tile(s_tv, 0, 0, LV_DIR_RIGHT);
+        lv_obj_remove_flag(s_face, LV_OBJ_FLAG_SCROLLABLE);
         /* It never scrolls, but LVGL would size its scrollbars from all its
          * children every time it draws any part of it. */
         lv_obj_set_scrollbar_mode(s_face, LV_SCROLLBAR_MODE_OFF);
@@ -1015,6 +1035,9 @@ static void build_screen(void)
         lv_label_set_long_mode(s_caption_lbl, LV_LABEL_LONG_MODE_DOTS);
         /* Touch screens need the caption above the navigation dots too. */
         lv_obj_align(s_caption_lbl, LV_ALIGN_BOTTOM_MID, 0, (s_tall || s_tv) ? -30 : -3);
+        /* CLIP makes a long caption scrollable. A hold on it would move the
+         * text instead of starting talk. */
+        lv_obj_remove_flag(s_caption_lbl, LV_OBJ_FLAG_SCROLLABLE);
 #if CONFIG_MUSE_BOARD_M5STACK_CORES3
         int cjk_cell = lv_font_get_glyph_width(&muse_font_cjk_20, 0x4E2D, 0);
         if (cjk_cell > 0) {
@@ -1128,6 +1151,12 @@ static void on_any_press(lv_event_t *e)
 {
     (void)e;
     muse_state_poke();
+    /* Runs before LVGL's scroll handler. A press on the empty face used to
+     * become a page swipe during the 40 ms while the hold origin was still
+     * moving, and that swipe cancelled the hold. */
+    if (touch_talk_place_ok()) {
+        hold_scroll(false);
+    }
 }
 
 static void build_overlays(void)
@@ -1613,9 +1642,10 @@ static void frame_tick(lv_timer_t *timer)
     if (s_image_dsc.data) {
         return;   /* the image covers the face */
     }
-    if (s_tv && lv_obj_get_scroll_x(s_tv) != 0) {
+    if (s_tv && lv_obj_get_scroll_x(s_tv) != 0 && !(s_hold_track && !s_hold_moved)) {
         /* Off screen, or sliding to or from settings: hold still so the
-         * slide gets the whole frame time. */
+         * slide gets the whole frame time. A hold that has not become a
+         * swipe still has to draw the listening face. */
         return;
     }
 

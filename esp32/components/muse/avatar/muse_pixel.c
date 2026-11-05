@@ -10,6 +10,9 @@
 // Interface is unchanged (muse_pixel.h): render() computes one frame into an
 // RGB565 buffer, scale() hands LVGL any rectangle of it.
 
+#ifndef __GNUC__
+#define __attribute__(x)
+#endif
 #include "muse_pixel.h"
 
 #include <math.h>
@@ -294,15 +297,18 @@ static float eyes_update(const muse_pose_t *p, float dt)
 }
 
 /* ----- per-frame transform (64-unit space) ----- */
-static float W_sx = 1, W_sy = 1, W_shear = 0, W_tx = 0, W_ty = 0;
+static float W_sx = 1, W_sy = 1, W_shear = 0, W_tx = 0, W_ty = 0, W_rot = 0;
 
 static inline void fwd(float ax, float ay, float *sx, float *sy)
 {
     float rx = (ax - PIVX) * W_sx;
     float ry = (ay - PIVY) * W_sy;
     rx += W_shear * ry;
-    *sx = PIVX + rx + W_tx;
-    *sy = PIVY + ry + W_ty;
+    float c = cosf(W_rot), s = sinf(W_rot);
+    float qx = c * rx - s * ry;
+    float qy = s * rx + c * ry;
+    *sx = PIVX + qx + W_tx;
+    *sy = PIVY + qy + W_ty;
 }
 
 /* Premultiplied bilinear sample of one pose, art pixel coords. */
@@ -390,6 +396,15 @@ void muse_pixel_render(const muse_pose_t *p)
         mode = MUSE_MODE_IDLE;
     }
     float t = p->t, level = clampf(p->level, 0, 1), happy = clampf(p->happy, 0, 1);
+    /* Same idea as the K151 motion faces: numbers on the idle pose, not new modes.
+     * A conversation face and a pet both win, so these stay at 0 then. */
+    float dizzy = 0, tilt = 0, scared = 0, surprise = 0;
+    if (mode == MUSE_MODE_IDLE && happy < 0.2f) {
+        dizzy = clampf(p->dizzy, 0, 1);
+        tilt = clampf(p->tilt, -1, 1);
+        scared = clampf(p->scared, 0, 1);
+        surprise = clampf(p->surprise, 0, 1);
+    }
     float fade = mode == MUSE_MODE_OFF ? clampf(1.0f - p->mode_t / 1.3f, 0, 1) : 1.0f;
     float boot = mode == MUSE_MODE_BOOT ? clampf(p->mode_t / 1.4f, 0, 1) : 1.0f;
     float pop = mode == MUSE_MODE_BOOT ? clampf(p->mode_t / 0.6f, 0, 1) : 1.0f;
@@ -407,7 +422,8 @@ void muse_pixel_render(const muse_pose_t *p)
     rgb_t acc = sch[1];
 
     /* ----- body motion ----- */
-    float bob, lean = 0;
+    float bob, lean = 0, shear = 0;
+    W_rot = 0;
     switch (mode) {
     case MUSE_MODE_LISTENING:
         bob = sinf(t * 3.0f) * 0.6f;
@@ -415,6 +431,7 @@ void muse_pixel_render(const muse_pose_t *p)
     case MUSE_MODE_THINKING:
         bob = sinf(t * 2.4f) * 0.8f;
         lean = sinf(t * 1.3f) * 1.2f;
+        shear = lean * 0.05f;
         break;
     case MUSE_MODE_SPEAKING:
         bob = sinf(t * 5.0f) * 0.6f - level * 1.5f;
@@ -422,17 +439,24 @@ void muse_pixel_render(const muse_pose_t *p)
     case MUSE_MODE_ERROR:
         bob = 1.0f;
         lean = sinf(t * 18.0f) * (p->mode_t < 0.6f ? 1.0f : 0.0f);
+        shear = lean * 0.05f;
         break;
     default:
         bob = sinf(t * 1.8f) * 1.0f;
+        if (mode == MUSE_MODE_IDLE) {
+            /* Rotate about the feet. Sliding the body sideways did not read as a lean. */
+            W_rot = tilt * (1.0f - scared) * 0.34f;
+            bob += sinf(t * 5.5f) * 0.7f * dizzy;
+        }
         break;
     }
-    float hop = happy > 0 ? fabsf(sinf(t * 9.0f)) * 3.0f * happy : 0;
+    float hop = happy > 0 ? fabsf(sinf(t * 9.0f)) * 3.0f * happy
+                          : surprise * 3.2f * (0.55f + 0.45f * fabsf(sinf(t * 6.0f)));
     float breathe = sinf(t * 2.0f + 1.0f) * 0.03f;
 
     W_sx = (1.0f + breathe) * (2.0f - squash) * (1.0f + level * 0.04f);
     W_sy = (1.0f - breathe) * squash;
-    W_shear = lean * 0.05f;
+    W_shear = shear;
     W_tx = lean;
     W_ty = bob * 0.5f - hop;
 
@@ -483,7 +507,10 @@ void muse_pixel_render(const muse_pose_t *p)
             float fx = ix / U, fy = iy / U;
             /* inverse of fwd() */
             float dx = fx - PIVX - W_tx, dy = fy - PIVY - W_ty;
-            float ry = dy, rx = dx - W_shear * ry;
+            float rc = cosf(W_rot), rs = sinf(W_rot);
+            float rx = rc * dx + rs * dy;
+            float ry = -rs * dx + rc * dy;
+            rx -= W_shear * ry;
             float ax = PIVX + rx / W_sx, ay = PIVY + ry / W_sy;
             float u = ax / GRID * ART_PX, v = ay / GRID * ART_PX;
             rgb_t c;
@@ -555,22 +582,60 @@ void muse_pixel_render(const muse_pose_t *p)
     if (happy > 0.2f && mode != MUSE_MODE_ERROR) {
         style = 2;
         mouth = 5;
+    } else if (scared > 0.35f) {
+        style = 5;   /* wide white eyes */
+        mouth = 1;
+        open = 1.0f;
+    } else if (dizzy > 0.2f) {
+        style = 4;   /* spiral */
+        mouth = 6;
+    } else if (surprise > 0.35f) {
+        style = 5;
+        mouth = 1;
+        open = 1.0f;
     }
 
     rgb_t black = {0.04f, 0.03f, 0.03f};
     rgb_t mouthc = hex_rgb(0x3a1f1a);
     rgb_t white = {1, 1, 1};
-    float gx = s_eyes.gx * U * 0.5f, gy = s_eyes.gy * U * 0.5f;
+    float side = (1.0f - scared);
+    float look = eye_r * U * 0.55f;
+    float gx = s_eyes.gx * U * 0.5f;
+    float gy = s_eyes.gy * U * 0.5f;
+    if (fabsf(tilt) > 0.15f && scared < 0.2f) {
+        gx = tilt * side * look;
+        gy = fabsf(tilt) * side * look * 0.55f;
+    }
 
     for (int e = 0; e < 2; e++) {
         float ex = (e ? erx : elx) * U, ey = (e ? ery : ely) * U;
-        float rr = eye_r * U * (style == 1 ? 1.15f : 1.0f);
+        float rr = eye_r * U * (style == 1 || style == 5 ? 1.15f : 1.0f);
         if (style == 2) { /* happy ^^ */
             stroke(ex - rr, ey + rr * 0.3f, ex, ey - rr * 0.5f, rr * 0.42f, black, 1, false);
             stroke(ex, ey - rr * 0.5f, ex + rr, ey + rr * 0.3f, rr * 0.42f, black, 1, false);
         } else if (style == 3) { /* error X */
             stroke(ex - rr, ey - rr, ex + rr, ey + rr, rr * 0.4f, black, 1, false);
             stroke(ex - rr, ey + rr, ex + rr, ey - rr, rr * 0.4f, black, 1, false);
+        } else if (style == 4) { /* shaken: a spiral big enough to read as the eye */
+            float sr = rr * (1.35f + 0.25f * dizzy);
+            ellipse(ex, ey, sr, sr * 0.92f, hex_rgb(0xfff6ee), 1);
+            float turns = 1.15f;
+            float a0 = t * (3.0f + 4.0f * dizzy);
+            int steps = 9;
+            for (int i = 0; i < steps; i++) {
+                float u0 = (float)i / steps, u1 = (float)(i + 1) / steps;
+                float r0 = sr * (0.18f + 0.72f * u0);
+                float r1 = sr * (0.18f + 0.72f * u1);
+                float th0 = a0 + u0 * TAU * turns, th1 = a0 + u1 * TAU * turns;
+                stroke(ex + cosf(th0) * r0, ey + sinf(th0) * r0 * 0.92f,
+                       ex + cosf(th1) * r1, ey + sinf(th1) * r1 * 0.92f,
+                       fmaxf(1.1f, sr * 0.22f), black, 1, false);
+            }
+        } else if (style == 5) { /* scared or picked up: white eye, small pupil */
+            float eh = scared > 0.35f ? 1.45f : 1.2f;
+            ellipse(ex, ey, rr * 1.25f, rr * eh, white, 1);
+            ellipse(ex + gx * 0.25f, ey + rr * 0.08f, rr * 0.48f, rr * 0.55f, black, 1);
+            soft_disc(ex - rr * 0.28f, ey - rr * 0.35f, rr * 0.28f, white, 0.95f, false);
         } else {
             float ry2 = rr * clampf(open, 0.06f, 1.2f);
             ellipse(ex + gx, ey + gy, rr, ry2, black, 1);
@@ -585,6 +650,15 @@ void muse_pixel_render(const muse_pose_t *p)
         } else if (mode == MUSE_MODE_LISTENING) {
             float by = ey - rr * 2.6f;
             stroke(ex - rr, by, ex + rr, by, 0.5f * U, mouthc, 0.7f, false);
+        } else if (style == 5 && scared > 0.35f) {
+            /* Inner end higher: worried, not angry. */
+            float by = ey - rr * 2.5f;
+            float outer = 0.9f * U;
+            if (e == 0) {
+                stroke(ex - rr, by + outer, ex + rr * 0.8f, by, 0.42f * U, mouthc, 0.9f, false);
+            } else {
+                stroke(ex - rr * 0.8f, by, ex + rr, by + outer, 0.42f * U, mouthc, 0.9f, false);
+            }
         }
     }
 
@@ -595,7 +669,11 @@ void muse_pixel_render(const muse_pose_t *p)
     }
     switch (mouth) {
     case 1: /* O */
-        ellipse(mx * U, my * U, mw * 0.5f, mw * 0.6f, mouthc, 1);
+        if (scared > 0.35f) {
+            ellipse(mx * U, my * U, mw * 0.48f, mw * 0.58f, mouthc, 1);
+        } else {
+            ellipse(mx * U, my * U, mw * 0.42f, mw * 0.5f, mouthc, 1);
+        }
         break;
     case 2: /* hmm, small flat offset */
         stroke(mx * U - mw * 0.4f, my * U, mx * U + mw * 0.2f, my * U - 0.3f * U, 0.6f * U, mouthc, 1, false);
@@ -608,6 +686,9 @@ void muse_pixel_render(const muse_pose_t *p)
         break;
     case 5: /* grin */
         arc_mouth(mx * U, my * U - 0.3f * U, mw * 0.75f, 1.3f * U, 0.7f * U, mouthc, 1);
+        break;
+    case 6: /* dizzy: a small soft o, not a zigzag */
+        ellipse(mx * U, my * U, mw * 0.28f, mw * 0.22f, mouthc, 1);
         break;
     default: /* smile */
         arc_mouth(mx * U, my * U, mw * 0.6f, 0.9f * U, 0.6f * U, mouthc, 1);
@@ -626,6 +707,9 @@ void muse_pixel_render(const muse_pose_t *p)
     /* ----- foreground effects ----- */
     float top = (PIVY - 30) * U + W_ty * U;
     int spk = mode == MUSE_MODE_BOOT ? (int)(boot * 6) : (int)(6 * fade);
+    if (dizzy > 0.25f || scared > 0.35f || surprise > 0.35f) {
+        spk = 1;   /* the expression's own marks should be what you see */
+    }
     for (int i = 0; i < spk; i++) {
         float ang = i * (TAU / 6) + t * 0.6f;
         float rad = (24 + 3 * sinf(t * 1.3f + i)) * U;
@@ -655,5 +739,33 @@ void muse_pixel_render(const muse_pose_t *p)
         rgb_t red = hex_rgb(0xff5c5c);
         stroke(ex, ey, ex, ey + 4 * U, 1.0f * U, red, 1, true);
         soft_disc(ex, ey + 6 * U, 1.0f * U, red, 1, true);
+    }
+    if (dizzy > 0.15f) {
+        rgb_t star = hex_rgb(0xffe08a);
+        int nstar = dizzy > 0.65f ? 3 : 2;
+        for (int i = 0; i < nstar; i++) {
+            float ang = -0.9f + i * 0.9f + sinf(t * 1.2f + i) * 0.12f;
+            float rad = (10.0f + dizzy) * U;
+            sparkle(cxp + sinf(ang) * rad, 8.5f * U + W_ty * U + cosf(ang) * 1.5f * U,
+                    (1.7f + 0.5f * dizzy) * U, star, 0.95f);
+        }
+    }
+    if (scared > 0.2f) {
+        rgb_t drop = hex_rgb(0x8fd4ff);
+        float sx = (erx + 3.2f) * U, sy = (ery + 2.2f) * U;
+        ellipse(sx, sy - 1.3f * U, 0.85f * U, 0.85f * U, drop, scared);
+        ellipse(sx, sy + 0.5f * U, 0.7f * U, 1.15f * U, drop, scared);
+        soft_disc(sx - 0.25f * U, sy - 1.5f * U, 0.35f * U, white, scared, false);
+    }
+    if (surprise > 0.2f) {
+        /* A thin mark in the empty space, leaning away from the hood.
+         * A gold badge with a dark edge read as stuck onto the head. */
+        float pop = 0.9f + 0.1f * fabsf(sinf(t * 5.0f));
+        float ex = (erx + 8.2f) * U, ey = (ery - 9.0f) * U;
+        float h = 6.2f * U * pop;
+        float lean = 0.36f * U;
+        rgb_t mark = {1.0f, 0.97f, 0.92f};
+        stroke(ex, ey + h * 0.58f, ex + lean, ey, 0.55f * U, mark, surprise, false);
+        soft_disc(ex + lean * 0.2f, ey + h * 0.86f, 0.55f * U, mark, surprise, false);
     }
 }

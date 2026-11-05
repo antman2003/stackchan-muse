@@ -20,6 +20,9 @@
  */
 #include <stdio.h>
 #include <stdint.h>
+#ifndef __GNUC__
+#define __attribute__(x)
+#endif
 #include "muse_pixel.h"
 
 #define S 5
@@ -43,6 +46,7 @@ static void save(const char *dir, const char *name)
 
 static void shot(const char *dir, const char *name, muse_pose_t p)
 {
+    muse_pixel_set_size(N);
     /* Run a second of frames so palette blending and eyes settle. */
     float end = p.t;
     for (float t = end - 1.5f; t <= end; t += 0.04f) {
@@ -68,5 +72,12 @@ int main(int argc, char **argv)
     shot(dir, "happy", (muse_pose_t){ .mode = MUSE_MODE_IDLE, .t = 60.1f, .mode_t = 9, .happy = 1 });
     shot(dir, "off", (muse_pose_t){ .mode = MUSE_MODE_OFF, .t = 90.0f, .mode_t = 0.6f });
     shot(dir, "error", (muse_pose_t){ .mode = MUSE_MODE_ERROR, .t = 80.0f, .mode_t = 2 });
+    shot(dir, "tilt_mild", (muse_pose_t){ .mode = MUSE_MODE_IDLE, .t = 100.2f, .mode_t = 4, .tilt = 0.4f });
+    shot(dir, "tilt_full", (muse_pose_t){ .mode = MUSE_MODE_IDLE, .t = 110.2f, .mode_t = 4, .tilt = 1 });
+    shot(dir, "tilt_other", (muse_pose_t){ .mode = MUSE_MODE_IDLE, .t = 120.2f, .mode_t = 4, .tilt = -1 });
+    shot(dir, "dizzy_mild", (muse_pose_t){ .mode = MUSE_MODE_IDLE, .t = 130.4f, .mode_t = 4, .dizzy = 0.4f });
+    shot(dir, "dizzy_full", (muse_pose_t){ .mode = MUSE_MODE_IDLE, .t = 140.4f, .mode_t = 4, .dizzy = 1 });
+    shot(dir, "scared", (muse_pose_t){ .mode = MUSE_MODE_IDLE, .t = 150.2f, .mode_t = 4, .scared = 1 });
+    shot(dir, "lift", (muse_pose_t){ .mode = MUSE_MODE_IDLE, .t = 160.2f, .mode_t = 4, .surprise = 1 });
     return 0;
 }
