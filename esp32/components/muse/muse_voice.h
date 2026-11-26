@@ -30,6 +30,11 @@
  */
 esp_err_t muse_voice_start(QueueHandle_t queue);
 
+/* Manual continuous session. UI requests are consumed by the voice task. */
+void muse_voice_request_session_start(void);
+void muse_voice_request_session_stop(void);
+bool muse_voice_session_active(void);
+
 /* While on (settings' Sound page), idle mic audio feeds muse_voice_monitor_db(). */
 void muse_voice_set_monitor(bool on);
 /* Smoothed mic level in dBFS (fast attack, slow release). */

@@ -4,13 +4,17 @@ Where we are now. Update this file when a milestone starts, blocks, or passes. T
 
 ## Current sprint
 
-Phase 2 complete. Phase 3 is not refined and is not started.
+Phase 2 complete. Phase 3 was refined from the local reference study on 2026-11-06. P3-M1 and P3-M2 passed; P3-M3 is next.
 
 ## Current milestone
 
-**PASSED**
+**PASSED 2026-11-26**
 
-P2-M4 — IMU-reaction UX specification, passed 2026-11-05. Tilt leans and looks downhill, shake uses spiral eyes and sparkles, and pick-up uses wide eyes plus a thin "!". Upside down uses worried brows and one sweat drop. These are idle faces only. No IMU read and no device test. Next is to refine Phase 3 before any session work.
+P3-M2 — follow-up window and timeout. The CoreS3 opens a 10-second listening window after reply playback and the unchanged 400 ms tail guard, cancels the deadline when speech starts, and opens a fresh window after the next reply. Silence showed `SESSION ENDED`; speech within the window continued the conversation. Face tap stopped the session. A serial sleep test logged `sleeping (serial)` followed about 11 ms later by `session: stop (sleep)`. Touch hold-to-talk still completed one turn without opening a session. User testing accepted a 1.2-second endpoint tail and continuous-session spoken waiting phrases disabled; one-shot PTT keeps a waiting phrase after 5 seconds. Reply-audio cancellation remains P3-M4. CoreS3 build, app flash, hash verification, boot, Wi-Fi, UI, audio, and VM connection passed. The app leaves `0x4f000` bytes (5%) in the 6 MiB slot. Host VAD tests were skipped because this machine has no native C compiler; the target firmware compile passed.
+
+**Last passed milestone**
+
+P3-M2 — follow-up window and timeout, passed 2026-11-26. Continuous conversation now ends after inactivity instead of a fixed turn count, while explicit stop, sleep, and one-shot touch PTT retain their separate behavior.
 
 M8 — encrypt the Azure key in NVS. Deferred until the later phases are stable. The plaintext key stays on this ESP32. Someone without the board does not get it, and `git push` does not upload the key, region, Wi-Fi credentials, or NVS.
 
@@ -230,7 +234,7 @@ Recorded as ADR-017. Hearing an interruption and cancelling the action remain se
 
 ## Next action
 
-Phase 2 is complete. P2-M4 PASSED 2026-11-05 from the accepted films. Next is to refine Phase 3 before any session work. M8 stays deferred.
+Prepare P3-M3 by reviewing `WAKE_WORD_RESEARCH.md` and selecting the wake model, fixed positive and negative phrase set, and memory, idle-power, miss, and false-trigger acceptance limits before implementation. M8 stays deferred.
 
 ## Blockers
 
@@ -249,4 +253,4 @@ None.
 
 ## Last updated
 
-2026-11-05. Phase 2 is complete. P2-M4 PASSED from the accepted films. No IMU read and no device test. Next is to refine Phase 3. M8 stays deferred. The plaintext Azure key on this ESP32 is an accepted physical risk.
+2026-11-26. Phase 2 is complete. P3-M1 and P3-M2 passed. P3-M2 uses a 10-second follow-up window, a 1.2-second endpoint tail, no fixed turn cap, and no spoken waiting phrase during continuous sessions. Wake activation is next in P3-M3; reply-audio cancellation remains P3-M4. M8 stays deferred. The plaintext Azure key on this ESP32 is an accepted physical risk.

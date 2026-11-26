@@ -44,6 +44,7 @@
 #include "muse_settings_ui.h"
 #include "muse_state.h"
 #include "muse_text.h"
+#include "muse_voice.h"
 #include "muse_wifi.h"
 #if CONFIG_MUSE_WATCHER_CAMERA
 #include "boards/watcher_camera.h"
@@ -459,6 +460,21 @@ static uint32_t s_hold_at;
 static uint32_t s_hold_raw_at;
 static uint32_t s_pet_at;
 
+static void face_tap(void)
+{
+    uint32_t now = lv_tick_get();
+    if (s_pet_at && lv_tick_elaps(s_pet_at) < 80) {
+        return;   /* the fallback and LVGL click can report the same tap */
+    }
+    s_pet_at = now;
+    if (muse_voice_session_active()) {
+        ESP_LOGI(TAG, "face tap: session stop");
+        muse_voice_request_session_stop();
+        return;
+    }
+    muse_state_make_happy();
+}
+
 static bool obj_within(lv_obj_t *obj, lv_obj_t *parent)
 {
     while (obj) {
@@ -573,8 +589,7 @@ static void touch_hold_tick(void)
                    && LV_ABS(s_hold_point.x - s_hold_origin.x) < TAP_MOVE_PX
                    && LV_ABS(s_hold_point.y - s_hold_origin.y) < TAP_MOVE_PX) {
             /* LVGL drops the canvas click when the finger jitters. Pet here. */
-            s_pet_at = lv_tick_get();
-            muse_state_make_happy();
+            face_tap();
         }
         hold_scroll(true);
     }
@@ -587,8 +602,7 @@ static void on_canvas_clicked(lv_event_t *e)
     if (s_hold_talking) {
         return;
     }
-    s_pet_at = lv_tick_get();
-    muse_state_make_happy();
+    face_tap();
 }
 
 static const lv_font_t *font_pick(const lv_font_t *full, const lv_font_t *compact)

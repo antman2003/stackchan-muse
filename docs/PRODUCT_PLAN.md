@@ -282,7 +282,7 @@ not a separate wall clock. Word-boundary timing was not required.
 
 **Electronic pet, on the face first.** Extend today's short-tap happy reaction into a real pet. Design the avatar response for shake, tilt, and pick-up, including how intensity and orientation change it. Optional body motion waits until Phase 4 has a safe move. IMU capture itself is Phase 5. Notes: `DISPLAY_AND_CJK.md`.
 
-`P2-M1`, `P2-M2`, and `P2-M3` passed on 2026-11-04. `P2-M4` passed on 2026-11-05. `P2-M1` is the scrolling mixed-language layout, not a second numbering of M4. `P2-M2` is the distinct idle, listening, thinking, and speaking face. `P2-M3` is the short pet and hold-to-talk on the whole face. `P2-M4` is the accepted idle motion faces. Phase 2 is complete. Phase 3 stays a skeleton until it is refined.
+`P2-M1`, `P2-M2`, and `P2-M3` passed on 2026-11-04. `P2-M4` passed on 2026-11-05. `P2-M1` is the scrolling mixed-language layout, not a second numbering of M4. `P2-M2` is the distinct idle, listening, thinking, and speaking face. `P2-M3` is the short pet and hold-to-talk on the whole face. `P2-M4` is the accepted idle motion faces. Phase 2 is complete. Phase 3 was refined on 2026-11-06, and `P3-M1` is in progress.
 
 #### P2-M1 — Mixed Chinese/English display foundation
 
@@ -353,7 +353,7 @@ Deferred: classifying the IMU events is `P5-M3`. Moving the body is Phase 4. Mot
 
 Wake method and session behavior are separate. This is a major feature. Phase 1 stays one turn done well. The session loop, automatic re-listen, wake word, and barge-in belong here.
 
-**Session first.** Manual start activates a future Conversation Session Controller. That controller owns active versus inactive, the return to listening, the follow-up window, inactivity timeout, explicit stop, sleep or end, interruption policy, and barge-in coordination. A first implementation may be bounded, streamed voice notes. The client already uploads chunks while recording and a final chunk after release. The session then plays the reply and listens again. That is continuous conversation. It does not require a permanent cloud microphone stream. The firmware today stops a hold at about 15 seconds. That is a current implementation fact, not the product's duration requirement.
+**Session first.** Manual start activates a future Conversation Session Controller. That controller owns active versus inactive, the return to listening, the follow-up window, inactivity timeout, explicit stop, sleep or end, interruption policy, and barge-in coordination. The first implementation is half duplex: after playback drains, local endpoint detection finds the start and end of one bounded utterance, the client streams that voice note, and the session listens again after the reply. It does not require a permanent cloud microphone stream. The firmware today stops a hold at about 15 seconds. That is a current implementation fact, not the product's duration requirement.
 
 While speaking, barge-in is required target UX: the user talks, local detection accepts it as user speech, TTS stops, and the new utterance becomes the next turn. That still requires local capture during playback and a way to discriminate user speech. AEC and playback-aware detection are not in the product today. A button press during playback is only a partial cancel. While working, the target is that the user can still say stop or change the task. An early build may suspend listening during working if concurrent listening is not yet safe. The controller requests cancellation. Each tool decides whether the action is still interruptible or already committed.
 
@@ -361,43 +361,48 @@ While speaking, barge-in is required target UX: the user talks, local detection 
 
 **Use.** ESP-SR / WakeNet, xiaozhi and StackChan prior art, and `WAKE_WORD_RESEARCH.md`. The old "append the model at `0x822000`" example is stale: that address is the xiaole `voice_data` partition.
 
-Skeleton only. Refine before this phase starts. Bounded streamed turns stay acceptable. Voice barge-in does not require a permanent cloud microphone.
+Refined 2026-11-06 from the local reference study. `references/StackChan-Muse` demonstrates a half-duplex energy-VAD follow-up loop but no wake word, AEC, or voice barge-in. `references/xiaozhi-esp32` demonstrates separate application state, listening modes, playback-drain coordination, and an ESP-SR AFE path whose AEC depends on an input reference channel. `references/Muse-charm-mosaico` remains push-to-talk and is useful mainly for manual cancellation and playback-drain behavior. These are references, not product capabilities. Bounded streamed turns stay acceptable. Voice barge-in does not require a permanent cloud microphone.
+
+**Future endpointing reference, not current scope.** Amazon describes Alexa endpointing as a dynamic decision that combines acoustic cues, partial-transcript or lexical information, and ASR decoder state, rather than one fixed silence timer ([2018 architecture](https://www.amazon.science/blog/alexa-scientists-address-challenges-of-end-pointing), [new two-stage architecture](https://www.amazon.science/blog/alexa-unveils-new-speech-recognition-text-to-speech-technologies)). This is a useful upgrade direction after the local session loop is measured. Amazon does not publish a fixed Alexa silence duration in these sources, so Alexa does not validate the provisional 800 ms threshold in `P3-M1`.
 
 #### P3-M1 — Manual-start continuous session
 
 - **Goal.** One manual start opens a session that supports more than one conversational turn.
-- **User-visible behavior.** Start once, speak, hear the reply, speak again without another press or wake, then stop.
-- **Dependencies.** A conversation turn that already completes (sprint path). Session controller does not exist yet.
-- **Scope.** Session active/inactive, auto return to listening, explicit stop. Same streamed voice-note turn the client already uses.
-- **Runtime (L1).** Logs show session start, turn 1, auto-return to listening, turn 2, and the session still active.
+- **User-visible behavior.** Press the CoreS3 side key once, complete up to three speak-and-reply turns without another press, then stop automatically.
+- **Dependencies.** A conversation turn that already completes (sprint path). A local half-duplex endpoint detector for speech start and end. Session controller does not exist yet.
+- **Scope.** Session active/inactive, a three-turn limit, auto return to listening after playback drains, and local endpointing for each bounded utterance. The endpoint detector may begin with the reference energy-VAD approach, but its thresholds must be measured on this CoreS3. Touch hold-to-talk remains a separate one-shot fallback. Reliable inactivity end belongs to `P3-M2`; wake activation belongs to `P3-M3`. Avatar-tap stop is a non-blocking convenience, not an acceptance requirement.
+- **Automated (L0).** Endpoint tests cover speech start, trailing silence, short noise, a pause inside one utterance, and slowly changing background noise.
+- **Runtime (L1).** Logs show side-key session start, each completed turn, auto-return to listening after turns 1 and 2, and automatic stop after turn 3.
 - **Human (L2).** Not required unless the heard sequence disagrees with the log.
-- **Pass.** At least two turns complete without another manual activation. Explicit stop ends the session.
+- **Pass.** Three endpointed turns complete from one side-key activation and the session then stops automatically.
 - **Regression.** One-shot hold-to-talk still works when no session is active.
 - **Evidence.** The serial sequence above.
+- **Result.** PASSED 2026-11-08. Two accepted CoreS3 runs completed three endpointed turns from one side-key activation and stopped at the original three-turn limit. Touch hold-to-talk remained a separate one-shot path. P3-M2 later replaced the turn limit with inactivity timeout.
 - **Git.** Checkpoint only when asked, after the milestone passes.
 
 #### P3-M2 — Follow-up window and timeout
 
 - **Goal.** The session ends after inactivity, and stays open if the user speaks in time.
-- **User-visible behavior.** Silence ends the session. Speech before the window ends continues it. Stop or sleep ends it immediately.
+- **User-visible behavior.** After each reply drains, Muse listens for 10 seconds. Speech beginning in that window continues the session; otherwise the session ends. Stop or sleep immediately closes the session, but does not yet cancel reply audio already playing (`P3-M4`).
 - **Dependencies.** `P3-M1`.
-- **Scope.** Timestamps and the timeout and stop paths. The window length is chosen when the phase is refined.
+- **Scope.** A 10-second follow-up window, timestamps, and the timeout and stop paths. The timer starts after reply playback drains and the 400 ms playback-tail guard; recording, Muse processing, and reply playback do not consume the window. The former three-turn cap is removed.
 - **Automated (L0) / runtime (L1).** Activity timestamps, the timeout path, and the explicit stop path.
 - **Human (L2).** Not required.
 - **Pass.** An active session ends after the configured inactivity window. New speech before timeout extends it. Stop or sleep ends it immediately.
 - **Regression.** A turn that is still speaking does not time out as if the user were idle.
 - **Evidence.** Timestamp log for timeout, extension, and stop.
+- **Result.** PASSED 2026-11-26 on CoreS3. A reply opens a 10-second follow-up window after the unchanged 400 ms playback-tail guard; speech in time continues the session, and silence shows `SESSION ENDED`. Face tap stopped the session, and a serial sleep test logged `session: stop (sleep)` about 11 ms after the sleep event. Touch hold-to-talk still completed one turn without opening a session. The endpoint tail was refined from 0.8 to 1.2 seconds after user testing showed slow speech could be cut off. Spoken waiting phrases are disabled during continuous sessions; one-shot PTT retains them after 5 seconds. Reply-audio cancellation remains P3-M4. The firmware build, app flash, write verification, boot, Wi-Fi, UI, audio, and VM connection passed. The 6 MiB app slot has `0x4f000` bytes (5%) free, below the preferred 10% margin. The host VAD suite was skipped because this machine has no native C compiler; the ESP32-S3 firmware compile passed.
 - **Git.** Checkpoint only when asked, after the milestone passes.
 
 #### P3-M3 — Wake word starts the same session
 
 - **Goal.** Wake detection triggers the same session-start path as manual activation.
 - **User-visible behavior.** The wake phrase opens a session and the first turn proceeds. The phrase target remains "Hi Muse" unless research selects another model first.
-- **Dependencies.** `P3-M1`. Wake research in `WAKE_WORD_RESEARCH.md`. Do not define an acceptance percentage until that research names a test method.
-- **Scope.** Wake event into the existing session-start entry. Wake does not own the follow-up loop.
+- **Dependencies.** `P3-M1`. Wake research in `WAKE_WORD_RESEARCH.md`. Before implementation, that research selects the model, a fixed positive/negative phrase set, and memory, idle-power, miss, and false-trigger acceptance limits.
+- **Scope.** Wake event into the existing session-start entry. Wake does not own the follow-up loop. Model memory and always-on power are measured, not assumed.
 - **Runtime (L1).** Wake event logged, the same session-start entry used, first turn succeeds.
-- **Human (L2).** Practical wake reliability only after the technical path passes. The procedure is a short phrase list, not an open-ended trial.
-- **Pass.** A wake event and a manual start call the same session-start entry, and the first turn completes. A reliability rate is not part of this skeleton.
+- **Human (L2).** Run the fixed phrase set selected by the research, not an open-ended trial.
+- **Pass.** A wake event and a manual start call the same session-start entry, and the first turn completes. The selected phrase test and resource measurements meet the limits approved before implementation.
 - **Regression.** Manual start still works. Pairing and Wi-Fi still connect.
 - **Evidence.** Log showing one entry point for both starts.
 - **Git.** Checkpoint only when asked, after the milestone passes.
@@ -407,10 +412,10 @@ Skeleton only. Refine before this phase starts. Bounded streamed turns stay acce
 - **Goal.** A manual action during playback interrupts current speech and starts a new turn.
 - **User-visible behavior.** A press during the reply stops that reply and takes a new utterance.
 - **Dependencies.** `P3-M1`. Today's press-during-reply path is only a partial cancel. See `VOICE_RESEARCH.md`.
-- **Scope.** Cancel the current turn, stop new PCM writes, start a new recording. Not voice detection.
-- **Runtime (L1).** Current-turn cancel is logged, PCM writes stop, and a new recording begins.
+- **Scope.** Request upstream turn cancellation, stop accepting and writing reply PCM, clear the software playback queue, measure the codec/DMA tail, and start a new recording. Add a codec/DMA flush only if the board path supports it. Not voice detection.
+- **Runtime (L1).** Current-turn cancel, last accepted PCM, last PCM write, and new-recording start are timestamped. The audible tail is measured separately when logs cannot establish speaker silence.
 - **Human (L2).** Only a short check of the audible tail, if the log cannot show speaker silence.
-- **Pass.** The previous reply does not have to finish before the new turn starts.
+- **Pass.** The previous reply does not have to finish before the new turn starts. The cancel-to-last-write interval and audible tail are recorded against limits chosen from the baseline measurement.
 - **Regression.** A reply with no interrupt still plays through.
 - **Evidence.** Cancel log, last PCM-write timestamp, and record-start timestamp.
 - **Git.** Checkpoint only when asked, after the milestone passes.
@@ -419,26 +424,13 @@ Skeleton only. Refine before this phase starts. Bounded streamed turns stay acce
 
 - **Goal.** User speech during playback interrupts the reply.
 - **User-visible behavior.** Talking over the robot stops the reply and starts a new turn. The robot's own speaker does not do that by itself.
-- **Dependencies.** Simultaneous capture during playback, and AEC or playback-aware speech detection. Neither is in the product today. `P3-M4` for the cancel path.
-- **Scope.** Local detection during playback, then the same cancel and new utterance. No permanent cloud audio stream.
+- **Dependencies.** `P3-M4` for the cancel path. First prove simultaneous CoreS3 capture and playback. Then determine whether the board exposes a usable playback reference for AEC; if not, select and measure a playback-aware detector. Neither path is in the product today.
+- **Scope.** Three gates: simultaneous-I/O feasibility, controlled detection with playback-only and user-speech cases, then integration into the P3-M4 cancel and new-utterance path. No permanent cloud audio stream.
 - **Runtime (L1).** A user-speech event during playback, no false trigger from self-playback alone, a cancel event, and a new recording.
 - **Human (L2).** After L1 passes: speak during playback and report only whether the interruption was usable.
-- **Pass.** Set a measured false-trigger count and a detection count when the AEC or VAD approach is chosen. This skeleton does not invent those numbers. The structural pass is: user speech cancels playback, and playback alone does not.
+- **Pass.** Before integration, approve a fixed playback-only/user-speech test set and false-trigger/detection limits for the selected approach. The measured run meets them: user speech cancels playback, and playback alone does not.
 - **Regression.** Manual barge-in still works. A quiet room during playback does not start a new turn.
 - **Evidence.** Event log for true interrupt and for the self-playback control.
-- **Git.** Checkpoint only when asked, after the milestone passes.
-
-#### P3-M6 — Working interruption
-
-- **Goal.** Stop, cancel, or modify a working action when that action supports it.
-- **User-visible behavior.** During a task, a follow-up can stop or change it if the tool is still willing. A committed action says so.
-- **Dependencies.** `P3-M1`. An action that reports interruptible, cancelable, committed, or completed. Not every tool must be cancelable.
-- **Scope.** The session requests cancel. The tool answers. No action framework.
-- **Runtime (L1).** An active working action, an interruption request, a report of cancel, cannot-cancel, or committed, and a resolved state.
-- **Human (L2).** Not required for the state report.
-- **Pass.** The log shows the request and the tool's answer, and the session state matches that answer. A non-cancelable tool is a pass if it reports committed or cannot-cancel.
-- **Regression.** A plain question with no tool still follows listening, thinking, speaking.
-- **Evidence.** The request and the tool result.
 - **Git.** Checkpoint only when asked, after the milestone passes.
 
 ### Phase 4 — Embodied motion and voice control
@@ -505,6 +497,19 @@ Skeleton only. Refine limits and the API shape before this phase starts. Publish
 - **Pass.** The commanded angle is the safe target or a documented clamp of it, and the move completes or cancels.
 - **Regression.** A target outside the limit does not move to the raw number.
 - **Evidence.** Intent, target, and completion log.
+- **Git.** Checkpoint only when asked, after the milestone passes.
+
+#### P4-M5 — Working-action interruption
+
+- **Goal.** Stop or modify a real working action when that action supports it.
+- **User-visible behavior.** During a voice-started motion, a follow-up can stop or change it if the action is still interruptible. An action that can no longer change reports that boundary.
+- **Dependencies.** `P3-M1` for the active session, `P4-M3` for a cancelable bounded motion, and `P4-M4` for the Muse tool or intent path.
+- **Scope.** The session requests cancel or modification. The motion action reports interruptible, canceled, cannot-cancel, committed, or completed as appropriate. No general action framework and no shared character-state layer.
+- **Runtime (L1).** Log the active action, interruption request, action response, last commanded trajectory point, and resolved session/action state.
+- **Human (L2).** Required only to confirm that the first physical cancellation stops safely.
+- **Pass.** A cancelable motion stops before its next unsafe or unwanted trajectory point and reports canceled. A non-cancelable or completed action reports its real boundary, and the session remains coherent.
+- **Regression.** A plain question with no tool still follows listening, thinking, speaking. Uninterrupted motions still complete through the safe API.
+- **Evidence.** Request, action result, trajectory log, and the first physical safety observation.
 - **Git.** Checkpoint only when asked, after the milestone passes.
 
 ### Phase 5 — Spatial and sensor perception
@@ -801,3 +806,11 @@ T7 in this table is true audible onset. Firmware may record a clearly identified
 - The custom avatar still draws.
 - The xiaole prototype still speaks Chinese until a replacement is intentionally swapped in.
 - `sdkconfig.token` and `muse_font_cjk_20.c` stay untracked.
+
+## Source update review ledger
+
+Dated reviews of official Muse upstream and the read-only reference repositories
+live in [SOURCE_UPDATE_REVIEWS.md](SOURCE_UPDATE_REVIEWS.md). New source evidence and candidates are
+recorded there every two calendar months; the next planned review is
+2027-01-25. A candidate does not enter this plan or change phase priority until
+it is reviewed and explicitly accepted.

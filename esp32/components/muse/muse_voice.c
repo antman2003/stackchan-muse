@@ -39,6 +39,7 @@
 #include "muse_settings.h"
 #include "muse_state.h"
 #include "muse_text.h"
+#include "muse_vad.h"
 #include "muse_wifi.h"
 
 static const char *TAG = "muse_voice";
@@ -53,6 +54,8 @@ static const char *TAG = "muse_voice";
 #define PRE_CHUNKS 16                                  /* 320 ms of audio kept from before the press */
 #endif
 #define SETTLE_CHUNKS 10   /* after Muse makes a sound, 200 ms of capture is its own tail */
+#define SESSION_GUARD_CHUNKS 20   /* 400 ms after a reply before endpointing resumes */
+#define SESSION_FOLLOWUP_MS 10000
 #define REST_BACKSTOP_MS 60000
 
 #if CONFIG_MUSE_HATCH
@@ -98,6 +101,12 @@ static muse_adpcm_t s_pre_enc;
 #endif
 static int16_t s_chunk[MUSE_AUDIO_CHUNK];
 static int s_settle;
+static muse_vad_t s_vad;
+static volatile bool s_session;
+static volatile int s_session_request;   /* 1 starts, -1 stops */
+static int s_session_turns;
+static int64_t s_session_window_us;
+static int64_t s_session_deadline_us;
 
 /*
  * The note being recorded (HOLD_NOTES), kept whole in case it can't go now.
@@ -143,11 +152,11 @@ static void pre_reset(void)
 }
 
 /* One 20 ms idle read: feeds the pre-roll ring and the settings mic meter. */
-static void idle_capture(void)
+static bool idle_capture(void)
 {
     if (muse_audio_read(s_chunk, MUSE_AUDIO_CHUNK) != ESP_OK) {
         vTaskDelay(pdMS_TO_TICKS(20));
-        return;
+        return false;
     }
     if (s_monitor) {
         float db = muse_audio_dbfs(s_chunk, MUSE_AUDIO_CHUNK);
@@ -155,7 +164,10 @@ static void idle_capture(void)
     }
     if (s_settle > 0) {
         s_settle--;
-        return;
+        return false;
+    }
+    if (!__atomic_load_n(&s_session, __ATOMIC_ACQUIRE)) {
+        muse_vad_track(&s_vad, s_chunk, MUSE_AUDIO_CHUNK);
     }
     pre_chunk_t *c = &s_pre[s_pre_next];
 #if MUSE_LOW_MEM
@@ -166,6 +178,7 @@ static void idle_capture(void)
 #endif
     s_pre_next = (s_pre_next + 1) % PRE_CHUNKS;
     s_pre_fill = s_pre_fill < PRE_CHUNKS ? s_pre_fill + 1 : PRE_CHUNKS;
+    return true;
 }
 
 /* Non-blocking: returns true if an event of `type` arrived (others dropped). */
@@ -249,8 +262,10 @@ static void take(rec_stats_t *st, const int16_t *pcm)
  * kept note to fall back on (why says what failed). There is no start chirp:
  * anything played now would land on top of the first words.
  */
-static bool record(bool barge_in, size_t *held, char *why, size_t cap)
+static bool record(bool barge_in, bool endpointed, bool *no_speech,
+                   size_t *held, char *why, size_t cap)
 {
+    *no_speech = false;
     muse_state_set_mode(MUSE_MODE_LISTENING);
     muse_state_set_progress(0);
     s_rec_n = s_sent = 0;
@@ -306,6 +321,20 @@ static bool record(bool barge_in, size_t *held, char *why, size_t cap)
             }
         }
         n += MUSE_AUDIO_CHUNK;
+        if (endpointed) {
+            muse_vad_event_t vad = muse_vad_feed(&s_vad, s_chunk, MUSE_AUDIO_CHUNK);
+            if (vad == MUSE_VAD_NOISE) {
+                *no_speech = true;
+                break;
+            }
+            if (vad == MUSE_VAD_END && !released) {
+                released = true;
+                muse_latency_mark(M1_T0, "end_speech");
+                size_t tail = MUSE_AUDIO_RATE / 10;
+                stop_at = n + tail < MAX_FRAMES ? n + tail : MAX_FRAMES;
+                ESP_LOGI(TAG, "session: endpoint at %.2fs", (double)n / MUSE_AUDIO_RATE);
+            }
+        }
         bool tick = n % (MUSE_AUDIO_CHUNK * 5) == 0;
         if (tick && s_rec && !s_live && !gave_up && !s_held_count && muse_hatch_ready()) {
             ESP_LOGI(TAG, "Muse in reach: streaming the note so far");
@@ -319,14 +348,14 @@ static bool record(bool barge_in, size_t *held, char *why, size_t cap)
          * Capture runs 60-80 ms behind real time and people let go on their
          * last syllable, so keep going briefly after release.
          */
-        if (!released && got_event(MUSE_PTT_UP)) {
+        if (!endpointed && !released && got_event(MUSE_PTT_UP)) {
             released = true;
             /* T0 is this release, not the tail and not the later upload. */
             muse_latency_mark(M1_T0, "end_speech");
             stop_at = n + TAIL_FRAMES < MAX_FRAMES ? n + TAIL_FRAMES : MAX_FRAMES;
         }
     }
-    if (!released) {
+    if (!released && !*no_speech) {
         muse_latency_mark(M1_T0, "end_speech");
     }
     muse_latency_note("tail_captured");
@@ -354,7 +383,7 @@ static void go_idle(const char *caption);
  * true if interrupted by a new press. *delivered: the VM has the note.
  */
 /* Short PCM baked into flash. One plays if the reply is still silent after 2.5 s. */
-#define HOLD_AFTER_US 2500000
+#define HOLD_AFTER_US 5000000
 #define HOLD_CLIPS 8
 
 #if CONFIG_MUSE_HATCH
@@ -385,6 +414,7 @@ static const int16_t *hold_clip(int index, size_t *frames)
 
 static bool hatch_reply(bool *delivered)
 {
+    bool session_turn = __atomic_load_n(&s_session, __ATOMIC_ACQUIRE);
     muse_state_set_mode(MUSE_MODE_THINKING);
     muse_state_set_caption("SENDING VOICE NOTE");   /* until there's a transcript or reply */
     static int16_t buf[MUSE_AUDIO_CHUNK];
@@ -483,7 +513,7 @@ static bool hatch_reply(bool *delivered)
             }
         } else if (done) {
             break;
-        } else if (!hold && esp_timer_get_time() - t0 >= HOLD_AFTER_US) {
+        } else if (!session_turn && !hold && esp_timer_get_time() - t0 >= HOLD_AFTER_US) {
 #if CONFIG_MUSE_HATCH
             /* Clips 0–5 and 7 are Xiaoxiao. Clip 6 is Jenny, matching an English reply. */
             static const int zh_clips[] = { 0, 1, 2, 3, 4, 5, 7 };
@@ -797,9 +827,10 @@ static bool held_due(void)
  * or if it can't go now it's saved to send later. Returns true if a press
  * interrupted the reply.
  */
-static bool finish_note(void)
+static bool finish_note(bool *completed)
 {
     bool delivered;
+    *completed = false;
 #if HOLD_NOTES
     if (s_rec) {
         bool fed = false, interrupted = false;
@@ -821,6 +852,7 @@ static bool finish_note(void)
         if (fed) {
             interrupted = hatch_reply(&delivered);
         }
+        *completed = delivered && !interrupted;
         if (delivered || interrupted) {
             drop_rec();
         } else {
@@ -831,7 +863,9 @@ static bool finish_note(void)
 #endif
     muse_hatch_turn_end();   /* before the chirp, which takes ~90 ms */
     muse_audio_chirp(0);
-    return hatch_reply(&delivered);
+    bool interrupted = hatch_reply(&delivered);
+    *completed = delivered && !interrupted;
+    return interrupted;
 }
 
 /*
@@ -870,17 +904,68 @@ static bool can_record(void)
     return true;
 }
 
+static int take_session_request(void)
+{
+    return __atomic_exchange_n(&s_session_request, 0, __ATOMIC_ACQ_REL);
+}
+
+static void session_listen(bool after_reply)
+{
+    int64_t now = esp_timer_get_time();
+    int64_t guard_us = after_reply
+        ? (int64_t)SESSION_GUARD_CHUNKS * MUSE_AUDIO_CHUNK * 1000000 / MUSE_AUDIO_RATE
+        : 0;
+    s_pre_fill = 0;
+    s_settle = after_reply ? SESSION_GUARD_CHUNKS : 0;
+    s_session_window_us = now + guard_us;
+    s_session_deadline_us = s_session_window_us + (int64_t)SESSION_FOLLOWUP_MS * 1000;
+    muse_vad_reset(&s_vad);
+    muse_state_set_progress(0);
+    muse_state_set_level(0);
+    muse_state_set_mode(MUSE_MODE_LISTENING);
+    muse_state_set_caption("SESSION: LISTENING");
+    ESP_LOGI(TAG, "session: %s, follow-up window %d ms%s",
+             after_reply ? "auto-listen" : "start", SESSION_FOLLOWUP_MS,
+             after_reply ? " after 400 ms guard" : "");
+}
+
+static void session_start(void)
+{
+    if (__atomic_exchange_n(&s_session, true, __ATOMIC_ACQ_REL)) {
+        return;
+    }
+    s_session_turns = 0;
+    muse_state_poke();
+    session_listen(false);
+}
+
+static void session_stop(const char *reason, bool show_caption)
+{
+    __atomic_store_n(&s_session, false, __ATOMIC_RELEASE);
+    s_session_window_us = 0;
+    s_session_deadline_us = 0;
+    muse_vad_reset(&s_vad);
+    ESP_LOGI(TAG, "session: stop (%s)", reason);
+    if (show_caption) {
+        go_idle("SESSION ENDED");
+    }
+}
+
 static void voice_task(void *arg)
 {
     bool pending_down = false;
+    muse_vad_init(&s_vad);
     muse_audio_selftest();
     for (;;) {
         bool wake = false;
+        bool endpoint_start = false;
         if (!pending_down) {
             muse_input_event_t ev;
             bool asleep = muse_state_asleep();
             bool battery = muse_state_on_battery();
-            bool rest = asleep && battery && !s_chirp && !s_mp3test && !s_loopback;
+            bool rest = asleep && battery && !s_chirp && !s_mp3test && !s_loopback
+                        && !__atomic_load_n(&s_session, __ATOMIC_ACQUIRE)
+                        && !__atomic_load_n(&s_session_request, __ATOMIC_ACQUIRE);
 #if HOLD_NOTES
             /* A press goes first: send_held() leaves it queued and returns
              * without backing off, so retrying before it's read would spin. */
@@ -928,29 +1013,68 @@ static void voice_task(void *arg)
                 pre_reset();
             }
             /* The 20 ms read paces this loop. */
-            idle_capture();
-            if (xQueueReceive(s_queue, &ev, 0) != pdTRUE) {
+            bool fresh = idle_capture();
+            int request = take_session_request();
+            if (request < 0) {
+                session_stop(muse_state_asleep() ? "sleep" : "screen tap", true);
                 continue;
             }
-            muse_state_poke();
-            if (ev.type != MUSE_PTT_DOWN) {
-                continue;
+            if (request > 0) {
+                session_start();
+                fresh = false;   /* this frame was captured before the VAD reset */
             }
-            wake = ev.wake;
+            if (__atomic_load_n(&s_session, __ATOMIC_ACQUIRE)) {
+                int64_t now = esp_timer_get_time();
+                if (s_session_deadline_us && now >= s_session_deadline_us) {
+                    ESP_LOGI(TAG, "session: inactivity timeout after %d ms", SESSION_FOLLOWUP_MS);
+                    session_stop("inactivity", true);
+                    continue;
+                }
+                muse_state_poke();
+                if (fresh && muse_vad_feed(&s_vad, s_chunk, MUSE_AUDIO_CHUNK) == MUSE_VAD_START) {
+                    endpoint_start = true;
+                    ESP_LOGI(TAG, "session: turn start after %.2fs in follow-up window",
+                             (now - s_session_window_us) / 1e6);
+                    s_session_window_us = 0;
+                    s_session_deadline_us = 0;
+                }
+            }
+            if (!endpoint_start) {
+                if (xQueueReceive(s_queue, &ev, 0) != pdTRUE) {
+                    continue;
+                }
+                muse_state_poke();
+                if (ev.type != MUSE_PTT_DOWN) {
+                    continue;
+                }
+                wake = ev.wake;
+            }
         }
-        if (wake && !held_on_waking()) {
+        if (!endpoint_start && wake && !held_on_waking()) {
             continue;   /* a tap: it only woke Muse */
         }
         muse_wifi_power(MUSE_WIFI_FULL);
         if (!can_record()) {
+            if (endpoint_start) {
+                session_stop("not ready", false);   /* can_record() already set the caption */
+            }
             pending_down = false;
             continue;
         }
         size_t held;
         char why[96];
-        bool ok = record(pending_down, &held, why, sizeof(why));
+        bool no_speech;
+        bool ok = record(pending_down, endpoint_start, &no_speech, &held, why, sizeof(why));
         pending_down = false;
-        if (held < MIN_HELD_FRAMES && !wake) {
+        if (endpoint_start && no_speech) {
+            muse_hatch_turn_cancel();
+            drop_rec();
+            pre_reset();
+            session_listen(false);
+            ESP_LOGI(TAG, "session: noise rejected");
+            continue;
+        }
+        if (held < MIN_HELD_FRAMES && !wake && !endpoint_start) {
             muse_hatch_turn_cancel();
             drop_rec();
             pre_reset();
@@ -958,12 +1082,35 @@ static void voice_task(void *arg)
             continue;
         }
         if (!ok) {
+            if (__atomic_load_n(&s_session, __ATOMIC_ACQUIRE)) {
+                session_stop("record error", false);
+            }
             pre_reset();
             go_idle(why);   /* Hatch failed it while recording */
             continue;
         }
-        pending_down = finish_note();
+        bool turn_completed;
+        pending_down = finish_note(&turn_completed);
         pre_reset();
+        int request = take_session_request();
+        if (request < 0) {
+            session_stop(muse_state_asleep() ? "sleep" : "screen tap", true);
+            pending_down = false;
+            continue;
+        }
+        if (request > 0) {
+            session_start();
+        }
+        if (__atomic_load_n(&s_session, __ATOMIC_ACQUIRE) && !pending_down) {
+            if (!turn_completed) {
+                session_stop("reply failed", false);
+                continue;
+            }
+            s_session_turns++;
+            ESP_LOGI(TAG, "session: turn end (%d)", s_session_turns);
+            session_listen(true);
+            continue;
+        }
         if (!pending_down && muse_state_mode(NULL) != MUSE_MODE_IDLE) {
             muse_state_make_happy();
             go_idle("");
@@ -1025,4 +1172,23 @@ bool muse_voice_resting(void)
 bool muse_voice_notes_waiting(void)
 {
     return s_waiting;
+}
+
+void muse_voice_request_session_start(void)
+{
+    __atomic_store_n(&s_session_request, 1, __ATOMIC_RELEASE);
+    muse_state_nudge();
+}
+
+void muse_voice_request_session_stop(void)
+{
+    if (__atomic_exchange_n(&s_session, false, __ATOMIC_ACQ_REL)) {
+        __atomic_store_n(&s_session_request, -1, __ATOMIC_RELEASE);
+        muse_state_nudge();
+    }
+}
+
+bool muse_voice_session_active(void)
+{
+    return __atomic_load_n(&s_session, __ATOMIC_ACQUIRE);
 }

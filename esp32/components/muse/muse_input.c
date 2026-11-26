@@ -106,6 +106,9 @@ static void set_asleep(bool asleep, const char *why)
     if (asleep != muse_state_asleep()) {
         ESP_LOGI(TAG, "%s (%s)", asleep ? "sleeping" : "waking", why);
         muse_state_set_asleep(asleep);
+        if (asleep) {
+            muse_voice_request_session_stop();
+        }
         if (s_input) {
             xTaskNotifyGive(s_input);   /* out of wait_buttons() */
         }
@@ -268,6 +271,32 @@ static void talk_button(unsigned ev)
     s_talk_down = talk_down;
 }
 
+#if CONFIG_MUSE_BOARD_M5STACK_CORES3
+/* CoreS3 uses its physical power key to enter the bounded conversation mode.
+ * Touch-generated talk edges still go through talk_button() as one-shot PTT. */
+static void session_button(unsigned ev)
+{
+    static bool swallow;
+    if ((ev & MUSE_BTN_TALK_PRESS) && !swallow) {
+        if (muse_link_talk_press()) {
+            muse_state_poke();
+        } else if (muse_state_asleep()) {
+            set_asleep(false, muse_board->talk_button);
+            muse_voice_request_session_start();
+        } else if (muse_menu_is_open()) {
+            muse_state_poke();
+            muse_menu_key(MUSE_MENU_SELECT);
+        } else {
+            muse_voice_request_session_start();
+        }
+        swallow = true;
+    }
+    if (ev & MUSE_BTN_TALK_RELEASE) {
+        swallow = false;
+    }
+}
+#endif
+
 /* Keyboard menus don't repurpose Space/GO as Select. Navigation wakes the
  * screen without accidentally changing a setting; Enter can confirm pairing. */
 static void keyboard_buttons(unsigned ev)
@@ -406,11 +435,21 @@ static void input_task(void *arg)
 
     for (;;) {
         unsigned touch = __atomic_exchange_n(&s_touch_edges, 0, __ATOMIC_SEQ_CST);
-        unsigned ev = muse_board->poll_buttons() | touch;
+        unsigned buttons = muse_board->poll_buttons();
+        unsigned ev = buttons | touch;
         if (ev & (MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_RELEASE)) {
             ESP_LOGI(TAG, "talk key:%s%s", ev & MUSE_BTN_TALK_PRESS ? " press" : "",
                      ev & MUSE_BTN_TALK_RELEASE ? " release" : "");
+#if CONFIG_MUSE_BOARD_M5STACK_CORES3
+            if (buttons & (MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_RELEASE)) {
+                session_button(buttons);
+            }
+            if (touch & (MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_RELEASE)) {
+                talk_button(touch);
+            }
+#else
             talk_button(ev);
+#endif
         }
         keyboard_buttons(ev);
         /* A latched key (the 1.75's PMU) can report press and release in the
@@ -643,8 +682,9 @@ static bool console_command(char *line, bool whole)
 /*
  * Bench testing over the USB cable: 'd' / 'u' act as the talk button going
  * down / up, so the voice path can be driven without a finger on the button;
- * 'm' plays a built-in MP3 through the reply decoder; 'a' / 's' press the
- * menu's Down / Select; 'p' sends a screenshot; 'z' / 'w' sleep and wake.
+ * 'm' plays a built-in MP3 through the reply decoder; 'c' / 'x' start and
+ * stop a conversation session; 'a' / 's' press the menu's Down / Select;
+ * 'p' sends a screenshot; 'z' / 'w' sleep and wake.
  * A line starting with '>' is a setup command, the same "key=value" text as
  * the BLE CMD characteristic, or one of the console's own: "status" prints
  * the device's state, "power" the battery meter (muse_battery.h) and
@@ -663,7 +703,11 @@ static void serial_task(void *arg)
         if (!muse_console_getc(&c)) {
             continue;
         }
-        if (c == 'm') {
+        if (c == 'c') {
+            muse_voice_request_session_start();
+        } else if (c == 'x') {
+            muse_voice_request_session_stop();
+        } else if (c == 'm') {
             muse_voice_request_mp3test();
         } else if (c == 'a' || c == 's') {
             muse_state_poke();

@@ -294,6 +294,8 @@ Why: The ideal companion accepts a correction mid-task. The first session loop s
 
 Consequences: Target UX and the early exception are both accepted. No cancellation module is created.
 
+Roadmap placement note (2026-11-06): Phase 3 establishes the session and presentation-interruption paths. End-to-end interruption of a real `working` action moved from `P3-M6` to `P4-M5`, after Phase 4 supplies a bounded cancelable motion and a Muse tool or intent path. Phase 6 remains the shared character-state integration point; it does not own action cancellation.
+
 Revisit when: The session loop exists and concurrent listening during working is either measured safe or measured unsafe.
 
 ## ADR-018 — Use Azure Speech first for the cloud TTS prototype
