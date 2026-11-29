@@ -40,13 +40,16 @@
 #include "muse_state.h"
 #include "muse_text.h"
 #include "muse_vad.h"
+#include "muse_wakeword_glue.h"
 #include "muse_wifi.h"
 
 static const char *TAG = "muse_voice";
 
-#define MAX_SECS 15
+#define HELD_MAX_SECS 15
+#define LIVE_MAX_SECS 30
 #define TAIL_FRAMES (MUSE_AUDIO_RATE * 12 / 100)   /* capture lag + poll interval, stops before the release click */
-#define MAX_FRAMES (MUSE_AUDIO_RATE * MAX_SECS)
+#define HELD_MAX_FRAMES (MUSE_AUDIO_RATE * HELD_MAX_SECS)
+#define LIVE_MAX_FRAMES (MUSE_AUDIO_RATE * LIVE_MAX_SECS)
 #define MIN_HELD_FRAMES (MUSE_AUDIO_RATE * 3 / 10)   /* shorter presses are taps, not speech */
 #if CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV
 #define PRE_CHUNKS 6                                   /* 120 ms; a 320 ms upload burst stalls on the ADV */
@@ -55,7 +58,7 @@ static const char *TAG = "muse_voice";
 #endif
 #define SETTLE_CHUNKS 10   /* after Muse makes a sound, 200 ms of capture is its own tail */
 #define SESSION_GUARD_CHUNKS 20   /* 400 ms after a reply before endpointing resumes */
-#define SESSION_FOLLOWUP_MS 10000
+#define SESSION_FOLLOWUP_MS 5000
 #define REST_BACKSTOP_MS 60000
 
 #if CONFIG_MUSE_HATCH
@@ -112,7 +115,7 @@ static int64_t s_session_deadline_us;
  * The note being recorded (HOLD_NOTES), kept whole in case it can't go now.
  * Streaming, Hatch has had s_sent frames of it.
  */
-static int16_t *s_rec;   /* MAX_FRAMES */
+static int16_t *s_rec;   /* HELD_MAX_FRAMES, only when the note may need saving */
 static size_t s_rec_n, s_sent;
 static bool s_live = true;
 static bool s_tried;     /* it went to Hatch */
@@ -166,6 +169,7 @@ static bool idle_capture(void)
         s_settle--;
         return false;
     }
+    muse_wakeword_on_audio(s_chunk, MUSE_AUDIO_CHUNK);
     if (!__atomic_load_n(&s_session, __ATOMIC_ACQUIRE)) {
         muse_vad_track(&s_vad, s_chunk, MUSE_AUDIO_CHUNK);
     }
@@ -255,12 +259,12 @@ static void take(rec_stats_t *st, const int16_t *pcm)
 }
 
 /*
- * Records speech until release or MAX_SECS, starting with the pre-roll; *held
- * gets the part after the press. It streams to Hatch as it goes if it can.
- * If not, the note is kept in s_rec to send later, and streams from partway
- * if Hatch comes within reach. Returns false if Hatch failed the turn with no
- * kept note to fall back on (why says what failed). There is no start chirp:
- * anything played now would land on top of the first words.
+ * Records speech until release or the mode's limit, starting with the pre-roll;
+ * *held gets the part after the press. A ready, unblocked Hatch streams for up
+ * to LIVE_MAX_SECS without retaining a full PCM retry copy. Offline, or while
+ * an older saved note has priority, HELD_MAX_SECS is kept in s_rec to send
+ * later. Returns false if a live-only turn fails (why says what failed). There
+ * is no start chirp: anything played now would land on top of the first words.
  */
 static bool record(bool barge_in, bool endpointed, bool *no_speech,
                    size_t *held, char *why, size_t cap)
@@ -294,7 +298,8 @@ static bool record(bool barge_in, bool endpointed, bool *no_speech,
     }
     size_t pre = n;
     bool released = false;
-    size_t stop_at = MAX_FRAMES;
+    const size_t max_frames = s_rec ? HELD_MAX_FRAMES : LIVE_MAX_FRAMES;
+    size_t stop_at = max_frames;
     while (n + MUSE_AUDIO_CHUNK <= stop_at) {
         if (muse_audio_read(s_chunk, MUSE_AUDIO_CHUNK) != ESP_OK) {
             break;
@@ -331,7 +336,7 @@ static bool record(bool barge_in, bool endpointed, bool *no_speech,
                 released = true;
                 muse_latency_mark(M1_T0, "end_speech");
                 size_t tail = MUSE_AUDIO_RATE / 10;
-                stop_at = n + tail < MAX_FRAMES ? n + tail : MAX_FRAMES;
+                stop_at = n + tail < max_frames ? n + tail : max_frames;
                 ESP_LOGI(TAG, "session: endpoint at %.2fs", (double)n / MUSE_AUDIO_RATE);
             }
         }
@@ -340,7 +345,7 @@ static bool record(bool barge_in, bool endpointed, bool *no_speech,
             ESP_LOGI(TAG, "Muse in reach: streaming the note so far");
             go_live();
         }
-        muse_state_set_progress((float)n / MAX_FRAMES);
+        muse_state_set_progress((float)n / max_frames);
         if (!heard && ok && tick) {
             muse_state_set_caption("%s %.1fs", s_live ? "LISTENING" : "RECORDING", (double)n / MUSE_AUDIO_RATE);
         }
@@ -352,7 +357,7 @@ static bool record(bool barge_in, bool endpointed, bool *no_speech,
             released = true;
             /* T0 is this release, not the tail and not the later upload. */
             muse_latency_mark(M1_T0, "end_speech");
-            stop_at = n + TAIL_FRAMES < MAX_FRAMES ? n + TAIL_FRAMES : MAX_FRAMES;
+            stop_at = n + TAIL_FRAMES < max_frames ? n + TAIL_FRAMES : max_frames;
         }
     }
     if (!released && !*no_speech) {
@@ -377,6 +382,9 @@ static bool record(bool barge_in, bool endpointed, bool *no_speech,
 }
 
 static void go_idle(const char *caption);
+
+#define SEND_FAILED_CAPTION "SEND FAILED - PLEASE SAY AGAIN"
+#define REPLY_FAILED_CAPTION "NOTE SENT - REPLY FAILED"
 
 /*
  * Plays Hatch's reply as it arrives, with its text as the caption. Returns
@@ -449,11 +457,9 @@ static bool hatch_reply(bool *delivered)
                     heard_en = text[0] && !muse_text_has_cjk(text);
                 }
                 replied = *delivered = true;
-                /* Once speech starts, the caption follows it. The event only
-                 * has room for the page's start; the page itself comes below. */
-                if (!speaking && !muse_hatch_turn_caption(played, page, sizeof(page))) {
-                    muse_state_set_caption("%s", text);
-                }
+                /* Keep the waiting caption until audio starts. Showing the
+                 * opening glyph at played == 0 makes it visibly stall while
+                 * TTS is still being fetched. */
                 break;
             case MUSE_HATCH_EV_DONE:
                 done = *delivered = true;
@@ -461,7 +467,7 @@ static bool hatch_reply(bool *delivered)
             case MUSE_HATCH_EV_ERROR:
                 ESP_LOGW(TAG, "muse: %s", text);
                 muse_state_set_level(0);
-                go_idle(text);
+                go_idle(*delivered ? REPLY_FAILED_CAPTION : SEND_FAILED_CAPTION);
                 return false;
             default:
                 break;
@@ -528,8 +534,8 @@ static bool hatch_reply(bool *delivered)
             muse_audio_write(hold + hold_at, chunk);
             hold_at += chunk;
         }
-        /* The page being said, or before the speech the reply's opening page. */
-        if ((speaking || replied) && muse_hatch_turn_caption(played, page, sizeof(page))) {
+        /* Start the ticker only once playback advances its clock. */
+        if (speaking && muse_hatch_turn_caption(played, page, sizeof(page))) {
             muse_state_set_caption("%s", page);
         } else if (speaking && muse_hatch_turn_drained()) {
             muse_state_set_caption("%s", "");
@@ -892,9 +898,15 @@ static bool can_record(void)
     if (ready && s_held_count) {
         s_next_send_us = 0;   /* the saved ones go first, right after */
     }
-    s_rec = heap_caps_malloc(MAX_FRAMES * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!s_rec) {
-        ESP_LOGE(TAG, "no memory to keep a note");
+    if (!ready || s_held_count) {
+        s_rec = heap_caps_malloc(HELD_MAX_FRAMES * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s_rec) {
+            ESP_LOGE(TAG, "no memory to keep a note");
+        } else {
+            ESP_LOGI(TAG, "record mode: retained, up to %d s", HELD_MAX_SECS);
+        }
+    } else {
+        ESP_LOGI(TAG, "record mode: live stream, up to %d s (no retry copy)", LIVE_MAX_SECS);
     }
 #endif
     if (!ready && !s_rec) {
@@ -965,7 +977,8 @@ static void voice_task(void *arg)
             bool battery = muse_state_on_battery();
             bool rest = asleep && battery && !s_chirp && !s_mp3test && !s_loopback
                         && !__atomic_load_n(&s_session, __ATOMIC_ACQUIRE)
-                        && !__atomic_load_n(&s_session_request, __ATOMIC_ACQUIRE);
+                        && !__atomic_load_n(&s_session_request, __ATOMIC_ACQUIRE)
+                        && !muse_wakeword_enabled();
 #if HOLD_NOTES
             /* A press goes first: send_held() leaves it queued and returns
              * without backing off, so retrying before it's read would spin. */
@@ -1086,7 +1099,7 @@ static void voice_task(void *arg)
                 session_stop("record error", false);
             }
             pre_reset();
-            go_idle(why);   /* Hatch failed it while recording */
+            go_idle(SEND_FAILED_CAPTION);   /* Live-only audio is not retained. */
             continue;
         }
         bool turn_completed;
@@ -1131,6 +1144,9 @@ esp_err_t muse_voice_start(QueueHandle_t queue)
     if (xTaskCreatePinnedToCoreWithCaps(voice_task, "muse_voice", 6144, NULL, 6, NULL, MUSE_AUDIO_CORE,
                                         MUSE_BIG_CAPS) != pdPASS) {
         return ESP_ERR_NO_MEM;
+    }
+    if (muse_wakeword_init() != ESP_OK) {
+        ESP_LOGW(TAG, "wake word unavailable; manual conversation remains active");
     }
     return ESP_OK;
 }

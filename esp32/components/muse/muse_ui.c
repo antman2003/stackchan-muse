@@ -43,7 +43,6 @@
 #include "muse_settings.h"
 #include "muse_settings_ui.h"
 #include "muse_state.h"
-#include "muse_text.h"
 #include "muse_voice.h"
 #include "muse_wifi.h"
 #if CONFIG_MUSE_WATCHER_CAMERA
@@ -1053,6 +1052,10 @@ static void build_screen(void)
          * text instead of starting talk. */
         lv_obj_remove_flag(s_caption_lbl, LV_OBJ_FLAG_SCROLLABLE);
 #if CONFIG_MUSE_BOARD_M5STACK_CORES3
+        int ascii_cell = lv_font_get_glyph_width(&muse_font_cjk_20, 'M', ' ');
+        if (ascii_cell > 0) {
+            muse_state_set_page(s_w / ascii_cell, 1);
+        }
         int cjk_cell = lv_font_get_glyph_width(&muse_font_cjk_20, 0x4E2D, 0);
         if (cjk_cell > 0) {
             muse_state_set_cjk_page(s_w / cjk_cell, 1);
@@ -1548,15 +1551,25 @@ static void update_status(muse_mode_t mode, float now)
 
     static char caption[MUSE_CAPTION_MAX];
     bool fresh = muse_state_caption(caption, sizeof(caption), &s_caption_version);
+    /* Mode is written before the caption at voice-state transitions. Read it
+     * after the caption so a reply fragment cannot inherit THINKING's small
+     * style, or a session prompt inherit SPEAKING's ticker style. */
+    muse_mode_t caption_mode = muse_state_mode(NULL);
     int answer = -1;
     if (s_reply_lbl) {
         /* The speaker picks the layout, even mid-reply: the voice task pages to fit. */
         int layout = muse_settings_speaker_on() ? ANSWER_HEARD : ANSWER_READ;
         if (layout != s_page_for) {
+#if CONFIG_MUSE_BOARD_M5STACK_CORES3
+            if (s_small) {
+                int cell = lv_font_get_glyph_width(&muse_font_cjk_20, 'M', ' ');
+                muse_state_set_page(cell > 0 ? s_w / cell : s_answers[layout].cols, 1);
+            } else
+#endif
             muse_state_set_page(s_answers[layout].cols, s_answers[layout].lines);
             s_page_for = layout;
         }
-        if (mode == MUSE_MODE_THINKING || mode == MUSE_MODE_SPEAKING) {
+        if (caption_mode == MUSE_MODE_THINKING || caption_mode == MUSE_MODE_SPEAKING) {
             answer = layout;
         }
     }
@@ -1568,12 +1581,12 @@ static void update_status(muse_mode_t mode, float now)
         lv_obj_t *lbl = answer >= 0 ? s_reply_lbl : s_caption_lbl;
 #if CONFIG_MUSE_BOARD_M5STACK_CORES3
         if (s_small) {
-            bool cjk = muse_text_has_cjk(caption);
-            const lv_font_t *font = cjk ? &muse_font_cjk_20 : &lv_font_unscii_8;
+            bool ticker_reply = caption_mode == MUSE_MODE_SPEAKING;
+            const lv_font_t *font = ticker_reply ? &muse_font_cjk_20 : &lv_font_unscii_8;
             lv_obj_set_style_text_font(lbl, font, 0);
-            lv_obj_set_style_text_align(lbl, cjk ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_CENTER, 0);
-            lv_obj_set_height(lbl, cjk ? lv_font_get_line_height(font) + 4 : 2 * 8 + 2 + 4);
-            lv_label_set_long_mode(lbl, cjk ? LV_LABEL_LONG_MODE_CLIP : LV_LABEL_LONG_MODE_DOTS);
+            lv_obj_set_style_text_align(lbl, ticker_reply ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_set_height(lbl, ticker_reply ? lv_font_get_line_height(font) + 4 : 2 * 8 + 2 + 4);
+            lv_label_set_long_mode(lbl, ticker_reply ? LV_LABEL_LONG_MODE_CLIP : LV_LABEL_LONG_MODE_DOTS);
         }
 #endif
         lv_label_set_text(lbl, caption);

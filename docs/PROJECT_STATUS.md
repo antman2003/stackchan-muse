@@ -4,17 +4,17 @@ Where we are now. Update this file when a milestone starts, blocks, or passes. T
 
 ## Current sprint
 
-Phase 2 complete. Phase 3 was refined from the local reference study on 2026-11-06. P3-M1 and P3-M2 passed; P3-M3 is next.
+Phase 2 complete. Phase 3 was refined from the local reference study on 2026-11-06. P3-M1 through P3-M3 passed; P3-M4 is next.
 
 ## Current milestone
 
-**PASSED 2026-11-26**
+**PASSED 2026-11-29**
 
-P3-M2 — follow-up window and timeout. The CoreS3 opens a 10-second listening window after reply playback and the unchanged 400 ms tail guard, cancels the deadline when speech starts, and opens a fresh window after the next reply. Silence showed `SESSION ENDED`; speech within the window continued the conversation. Face tap stopped the session. A serial sleep test logged `sleeping (serial)` followed about 11 ms later by `session: stop (sleep)`. Touch hold-to-talk still completed one turn without opening a session. User testing accepted a 1.2-second endpoint tail and continuous-session spoken waiting phrases disabled; one-shot PTT keeps a waiting phrase after 5 seconds. Reply-audio cancellation remains P3-M4. CoreS3 build, app flash, hash verification, boot, Wi-Fi, UI, audio, and VM connection passed. The app leaves `0x4f000` bytes (5%) in the 6 MiB slot. Host VAD tests were skipped because this machine has no native C compiler; the target firmware compile passed.
+P3-M3 — wake word starts the same session. The local official Hey Muse model hands wake events to the existing Conversation Session Controller; manual start and wake therefore share continuity and timeout ownership. User testing confirmed natural screen blanking and wake, first-turn listening, bilingual replies, and continued conversation. The endpoint tail is 2.0 seconds and the follow-up inactivity window remains 5 seconds. Active-session PWR now requests immediate stop and displays `SESSION ENDED`; the firmware path is built and flashed, with one physical-button confirmation still outstanding. The signed app leaves `0x2f000` bytes (3%) in the 6 MiB slot. App-only flash verification and a 30-second boot observation passed CoreS3, 8 MB PSRAM, audio, Hey Muse, Wi-Fi, VM session, heartbeat, and no-panic checks.
 
 **Last passed milestone**
 
-P3-M2 — follow-up window and timeout, passed 2026-11-26. Continuous conversation now ends after inactivity instead of a fixed turn count, while explicit stop, sleep, and one-shot touch PTT retain their separate behavior.
+P3-M3 — wake word starts the same session, passed 2026-11-29. Hey Muse and manual start feed the same session controller; wake detection does not own the multi-turn loop.
 
 M8 — encrypt the Azure key in NVS. Deferred until the later phases are stable. The plaintext key stays on this ESP32. Someone without the board does not get it, and `git push` does not upload the key, region, Wi-Fi credentials, or NVS.
 
@@ -74,8 +74,6 @@ These behaviors are the known-good checklist. "Working" here means the behavior 
 
 - Conversation latency on the Azure path
 - Word-level caption timing (not required; proportional playback mapping is accepted)
-- Continuous conversation
-- Wake word
 - Electronic-pet sensor reactions
 - Safe servo motion
 - Voice-controlled motion
@@ -234,7 +232,7 @@ Recorded as ADR-017. Hearing an interruption and cancelling the action remain se
 
 ## Next action
 
-Prepare P3-M3 by reviewing `WAKE_WORD_RESEARCH.md` and selecting the wake model, fixed positive and negative phrase set, and memory, idle-power, miss, and false-trigger acceptance limits before implementation. M8 stays deferred.
+Run the one remaining physical PWR-stop check when convenient, then prepare P3-M4 manual barge-in. M8 stays deferred.
 
 ## Blockers
 

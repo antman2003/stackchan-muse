@@ -825,3 +825,121 @@ Which server stage fills the post-accept floor and the voice-only tail. No clien
 ### Related milestone / decision
 
 M1 PASSED. M2 PASSED. Latency follow-up COMPLETE. M3 is ready to start and has not started. No architecture decision changed.
+
+## 2026-11-29 — CoreS3 build and app-only flash recovery
+
+Evidence level: MEASURED
+
+### Question
+
+Why did this firmware cycle appear to take a long time, and what is the reliable Windows path for future CoreS3 builds and flashes?
+
+### What I learned
+
+The slow attempts were not caused by flash transfer. Sourcing `export.ps1` with the wrong PowerShell scope, invoking the `idf.py` wrapper, and running the ESP-IDF toolchain inside the sandbox produced long periods with no build output or artifact changes. An interrupted wrapper can also leave an orphaned Ninja process holding `.ninja_deps`, so process ownership and artifact timestamps must be checked before retrying.
+
+The first direct-Ninja recovery failed in 10.7 seconds rather than hanging. The generated build expected the installed `esp-15.2.0_20251204` Xtensa toolchain and ccache 4.12.1, while the command had injected obsolete tool paths. A PowerShell output-filtering pipeline also caused Ninja to report an invalid output handle. Reading the installed paths first and invoking Ninja directly, without a streaming filter pipeline, produced a successful incremental CoreS3 build in 68.5 seconds.
+
+The signed app was 0x5d1000 bytes in a 0x600000-byte app partition, leaving 0x2f000 bytes (about 3%). The generated flash arguments confirmed the app offset as 0x20000. An app-only write of 6,098,944 bytes completed in 48.4 seconds, including connection and verification; the transfer itself took 35.5 seconds. The written-data hash was verified and the device hard-reset successfully. NVS, Wi-Fi, pairing data, the bootloader, and the partition table were not written.
+
+The 30-second boot observation reached the application, identified the CoreS3 and 8 MB PSRAM, restored Wi-Fi and the Muse VM session, started the Hey Muse runner in listening mode, and continued heartbeats without a panic or reboot loop. At steady heartbeat the reported free PSRAM was about 152 KiB, and the wake runner's observed minimum was about 89 KiB. This is a capacity risk to watch during long conversations; this observation alone does not prove a leak.
+
+Raw build output printed the configured SDK token, and chunk-based serial filtering allowed device identifiers through even though exclusion patterns were present. Future build and boot logs must first be captured locally and then sanitized line by line before any excerpt is returned. The exposed token value and device identifiers are intentionally omitted here.
+
+### Evidence
+
+CoreS3 incremental Ninja build, generated `flash_args`, SHA-256 calculation, app-only esptool write at the generated offset, esptool written-data verification, and a 30-second post-flash serial capture on 2026-11-29.
+
+### Engineering intuition
+
+Separate waiting from work: rising compiler CPU or changing artifacts means the build is active; no child process and unchanged artifacts mean the wrapper is stalled. Diagnose that boundary before extending a timeout. For this Windows workspace, direct Ninja with verified installed tool paths is the known-good incremental build path, while esptool app-only flashing has a predictable transfer time of under one minute for the current image.
+
+### Why it matters to this project
+
+Following the recorded path avoids repeated ten-minute wrapper waits, preserves pairing during routine firmware updates, and makes build time, transfer time, and runtime health independently observable. The 3% app-partition headroom and low PSRAM margin must be considered before adding more P3 features.
+
+### Open questions
+
+Whether PSRAM remains stable over long multi-turn conversations. Whether a safe logging wrapper should be added later to capture and sanitize ESP-IDF and serial output automatically.
+
+### Related milestone / decision
+
+P3-M3 implementation verification. No architecture decision changed.
+
+## 2026-11-29 — CoreS3 caption geometry and mode-style race
+
+Evidence level: SOURCE-CONFIRMED, L0 MEASURED, and L1 MEASURED. Final visual behavior is not yet human-verified.
+
+### Question
+
+Why could an English reply disappear partway through its ticker, briefly appear in small text before becoming large, or leave the next session prompt in the large reply style?
+
+### What I learned
+
+CoreS3 uses the compact UI and returns from UI construction before creating `s_reply_lbl`. The new English one-line page setup had been placed inside `if (s_reply_lbl)`, so it never ran on CoreS3. Chinese still had its separately initialized 16-by-1 CJK page, while English retained the default 16-by-2 page. English was therefore paginated before being placed into a one-line clipped large-font label, which explains the apparent mid-scroll disappearance.
+
+The UI also received `mode` at the start of a frame, then read the shared caption later. The voice task writes the new mode before the new caption. A frame spanning that transition could therefore combine the new caption with the previous mode: an opening reply fragment used THINKING's small style, or `SESSION: LISTENING` used SPEAKING's large ticker style. Because style selection only ran when the caption changed, the wrong session style could persist.
+
+The compact CoreS3 UI now initializes both the standard and CJK page geometries as one line. Caption styling re-reads the current mode after reading the caption, matching the writer's mode-then-caption ordering. No TTS, session timeout, VAD, or audio behavior changed.
+
+The caption host test also contained an unexecuted regression-test defect: the CoreS3 compiler command copied an undefined `command` variable. After fixing that, Windows exposed an older test portability issue because native executables emit CRLF. Parsing with `splitlines()` made the assertions platform-independent without changing firmware behavior.
+
+### Evidence
+
+`python -m unittest tests.test_muse_caption_wrap` with Zig cc passed all 7 tests, including the CoreS3 English one-line ticker. The incremental CoreS3 firmware build completed in 51.1 seconds. The signed app remained 0x5d1000 bytes in a 0x600000-byte partition, leaving 0x2f000 bytes (3%). An app-only write at the generated 0x20000 offset completed in 47.2 seconds; esptool verified the written data and hard-reset the board. A 30-second sanitized boot capture reached the CoreS3 application, detected 8 MB PSRAM, started Hey Muse listening, established the link session, and continued heartbeats without a panic or reboot loop.
+
+### Engineering intuition
+
+Layout configuration must live in the layout that actually exists; a reply-label branch cannot own compact-screen page geometry when compact screens have no reply label. Cross-task UI state must also be consumed in the same order it is published, or a frame can display a valid caption with the wrong state's style.
+
+### Why it matters to this project
+
+English and Chinese now share the intended CoreS3 single-line ticker geometry, and reply/session transitions no longer depend on a stale frame-start mode for caption styling. The regression test now actually runs on Windows instead of being skipped or failing for harness-only reasons.
+
+### Open questions
+
+Human visual confirmation is still required for the absence of the small opening fragment, complete ticker exit, and small `SESSION: LISTENING` prompt. The 3% app-partition headroom remains unchanged.
+
+### Related milestone / decision
+
+P3-M3 caption regression fix. No architecture decision changed.
+
+## 2026-11-29 — P3-M3 session exit and two-second endpoint
+
+Evidence level: SOURCE-CONFIRMED, L0 BUILD-VERIFIED, L1 MEASURED, and prior USER-OBSERVED wake behavior. The new physical PWR-stop action is not yet human-verified.
+
+### Question
+
+How can a user reliably leave a follow-up loop when background noise repeatedly looks like speech, without changing the provisional VAD sensitivity?
+
+### What I learned
+
+The CoreS3 PWR event already enters `session_button()`, and face tap already proved that the Conversation Session Controller owns explicit stop. The smallest reliable escape is therefore another caller of `muse_voice_request_session_stop()`: while a session is active, PWR requests stop; while inactive, its existing start and wake behavior remains unchanged. This does not change the 10 dB adaptive speech margin or make the wake detector own session continuity.
+
+Slow speech still needed more endpoint room. The VAD consumes 20 ms frames, so increasing `MUSE_VAD_END_FRAMES` to 100 makes trailing silence 2.0 seconds. This adds roughly 0.5 seconds relative to the tested 1.5-second setting, trading response speed for fewer mid-sentence cuts. The separate follow-up inactivity deadline remains 5 seconds.
+
+The first sandboxed build did not reach the Xtensa compiler: ccache could not create files in its user cache. Moving its temporary directory into the workspace then hit a Windows path-resolution denial. Running the exact direct-Ninja command outside the sandbox completed the incremental build in 96.5 seconds. The successful Kconfig validation printed the configured SDK token, confirming that build output must be captured and sanitized just like a device log; the value is intentionally omitted here.
+
+The signed app is 0x5d1000 bytes in a 0x600000-byte slot, leaving 0x2f000 bytes (3%). Its SHA-256 is `1c125c9984771d77c721b3861cba598289e0b0c1d4193835bb63641f8f5447aa`. The generated app offset remained 0x20000. App-only flashing wrote and verified 6,098,944 bytes in 49.5 seconds and preserved NVS, pairing, the bootloader, and the partition table.
+
+A sanitized 30-second boot observation found the CoreS3, 8 MB PSRAM, audio self-test, Hey Muse listening, Wi-Fi, the Muse VM session, and continuing heartbeats. No panic or reboot loop appeared. Steady heartbeat reported about 158 KiB free PSRAM and a 29 KiB internal minimum, so memory and app-partition headroom remain capacity risks.
+
+### Evidence
+
+Source inspection of `session_button()`, the VAD frame constants and stop request; successful signed CoreS3 firmware build; generated flash arguments; image hash and size check; app-only esptool write verification; and sanitized 30-second boot capture. Earlier user testing confirmed natural blank-screen wake and normal conversation. A physical PWR press during an active session remains the only outstanding direct check for this small exit-path addition.
+
+### Engineering intuition
+
+Wake, endpointing, and session exit solve different problems. Wake activates the controller, endpointing bounds one utterance, and explicit stop terminates continuity. Keeping those responsibilities separate allows a deterministic escape without tuning speech sensitivity around one noisy room.
+
+### Why it matters to this project
+
+P3-M3 can close with wake and manual start sharing one session controller, while the user retains a deterministic hardware escape from false follow-up triggers. The 2.0-second endpoint favors slower speech at the cost of a slightly later reply.
+
+### Open questions
+
+Whether the physical PWR press stops an active session immediately on the device, and whether the 2.0-second pause feels natural over several slow questions. The VAD's 10 dB margin remains intentionally unchanged.
+
+### Related milestone / decision
+
+P3-M3 PASSED 2026-11-29. P3-M4 manual barge-in is next. No architecture decision changed.

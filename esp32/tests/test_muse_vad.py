@@ -98,10 +98,10 @@ class VadTest(unittest.TestCase):
         return [(int(words[i]) * FRAME / RATE, words[i + 1]) for i in range(0, len(words), 2)]
 
     def test_one_utterance_starts_and_ends(self) -> None:
-        events = self.events((1.0, -72, False), (1.5, -44, True), (1.5, -72, False))
+        events = self.events((1.0, -72, False), (1.5, -44, True), (2.0, -72, False))
         self.assertEqual([event for _, event in events], ["start", "end"])
         self.assertAlmostEqual(events[0][0], 1.08, delta=0.06)
-        self.assertAlmostEqual(events[1][0], 3.68, delta=0.06)
+        self.assertAlmostEqual(events[1][0], 4.48, delta=0.06)
 
     def test_short_noise_is_rejected(self) -> None:
         events = self.events((1, -72, False), (0.2, -44, True), (2, -72, False))
@@ -113,7 +113,7 @@ class VadTest(unittest.TestCase):
             (1, -44, True),
             (1.0, -72, False),
             (1, -44, True),
-            (1.5, -72, False),
+            (2.0, -72, False),
         )
         self.assertEqual([event for _, event in events], ["start", "end"])
 

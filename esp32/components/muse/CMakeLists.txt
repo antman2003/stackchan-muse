@@ -44,6 +44,9 @@ if(CONFIG_MUSE_ENABLED)
         "muse_lv_mem.c"
         "muse_link.c"
         "muse_ble.c")
+    if(CONFIG_MUSE_WAKEWORD_ENABLE)
+        list(APPEND srcs "muse_wakeword_glue.c")
+    endif()
     if(CONFIG_MUSE_HATCH)
         list(APPEND srcs "muse_chat.c" "muse_account_api.c" "muse_chat_session.cpp" "muse_speak.c")
         list(APPEND embed "test_reply.mp3")   # muse_hatch_mp3_selftest
@@ -103,6 +106,7 @@ set(muse_priv_requires
     esp_lcd esp_adc esp_driver_i2s esp_driver_ledc esp_driver_spi esp_driver_uart esp_wifi
     esp_driver_pcnt)
 list(APPEND muse_priv_requires camera)
+list(APPEND muse_priv_requires muse_wakeword)
 
 idf_component_register(
     SRCS ${srcs}

@@ -42,6 +42,7 @@
 #include "muse_state.h"
 #include "muse_ui.h"
 #include "muse_voice.h"
+#include "muse_wakeword_glue.h"
 #include "muse_wifi.h"
 #if CONFIG_MUSE_WATCHER_CAMERA
 #include "boards/watcher_camera.h"
@@ -280,6 +281,8 @@ static void session_button(unsigned ev)
     if ((ev & MUSE_BTN_TALK_PRESS) && !swallow) {
         if (muse_link_talk_press()) {
             muse_state_poke();
+        } else if (muse_voice_session_active()) {
+            muse_voice_request_session_stop();
         } else if (muse_state_asleep()) {
             set_asleep(false, muse_board->talk_button);
             muse_voice_request_session_start();
@@ -652,6 +655,21 @@ static bool console_command(char *line, bool whole)
         muse_state_set_as_if_battery(true);
         set_asleep(true, "serial");
         s_nap_now = true;
+        return true;
+    }
+    if (!strcmp(line, "wake") || !strcmp(line, "wake.on") || !strcmp(line, "wake.off")) {
+        if (line[4] == '.') {
+            muse_wakeword_set_enabled(!strcmp(line, "wake.on"));
+        }
+        muse_wakeword_status_t st;
+        muse_wakeword_status(&st);
+        printf("@wake {\"enabled\":%s,\"listening\":%s,\"runner_ok\":%s,\"wakes\":%u,"
+               "\"cancels\":%u,\"session_starts\":%u,\"drops\":%u}\n",
+               st.enabled ? "true" : "false", st.listening ? "true" : "false",
+               st.runner_ok ? "true" : "false", (unsigned)st.wakes,
+               (unsigned)st.cancels, (unsigned)st.session_starts,
+               (unsigned)st.dropped_frames);
+        fflush(stdout);
         return true;
     }
     if (!strncmp(line, "face=", 5)) {

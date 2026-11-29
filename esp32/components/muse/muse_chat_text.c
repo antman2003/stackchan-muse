@@ -145,7 +145,7 @@ static bool next_line(const char **text, int cols, const char **start, size_t *l
     return end != p;
 }
 
-/* A one-line CJK display is a ticker. Show only text reached so far and keep
+/* A one-line display is a ticker. Show only text reached so far and keep
  * its tail on screen: the first glyph enters at the right, then older glyphs
  * move left as each new glyph arrives. */
 static bool ticker_at(const char *text, size_t at, int cols, char *out, size_t cap)
@@ -225,7 +225,11 @@ bool muse_hatch_caption_at(const char *text, size_t at, char *out, size_t cap)
     int cols, lines;
     bool cjk = muse_text_has_cjk(text);
     muse_state_page(cjk, &cols, &lines);
-    if (cjk && lines == 1) {
+    bool ticker = cjk;
+#if CONFIG_MUSE_BOARD_M5STACK_CORES3
+    ticker = true;   /* CoreS3 uses the same one-line reply treatment for English. */
+#endif
+    if (ticker && lines == 1) {
         return ticker_at(text, at, cols, out, cap);
     }
     const char *p = text, *start;

@@ -40,23 +40,36 @@ class CaptionWrapTest(unittest.TestCase):
             raise unittest.SkipTest("C compiler not available")
         cls.tmp = tempfile.TemporaryDirectory()
         cls.binary = Path(cls.tmp.name) / "muse_serial_chat_harness"
+        command = [
+            *cc,
+            "-include",
+            str(ROOT / "tests" / "host_compat.h"),
+            "-std=gnu11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-I",
+            str(ROOT / "components" / "muse"),
+            str(ROOT / "tests" / "muse_serial_chat_harness.c"),
+            str(ROOT / "components" / "muse" / "muse_chat_text.c"),
+            str(ROOT / "components" / "muse" / "muse_text.c"),
+            "-o",
+            str(cls.binary),
+        ]
         proc = subprocess.run(
-            [
-                *cc,
-                "-include",
-                str(ROOT / "tests" / "host_compat.h"),
-                "-std=gnu11",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                "-I",
-                str(ROOT / "components" / "muse"),
-                str(ROOT / "tests" / "muse_serial_chat_harness.c"),
-                str(ROOT / "components" / "muse" / "muse_chat_text.c"),
-                str(ROOT / "components" / "muse" / "muse_text.c"),
-                "-o",
-                str(cls.binary),
-            ],
+            command,
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+        )
+        if proc.returncode:
+            raise AssertionError(proc.stdout + proc.stderr)
+        cls.core_binary = Path(cls.tmp.name) / "muse_serial_chat_harness_cores3"
+        core_command = command.copy()
+        core_command.insert(len(cc), "-DCONFIG_MUSE_BOARD_M5STACK_CORES3=1")
+        core_command[-1] = str(cls.core_binary)
+        proc = subprocess.run(
+            core_command,
             cwd=ROOT,
             text=True,
             capture_output=True,
@@ -75,11 +88,20 @@ class CaptionWrapTest(unittest.TestCase):
             capture_output=True,
             check=True,
         )
-        return proc.stdout.decode().split("\n")
+        return proc.stdout.decode().splitlines()
 
     def ticker(self, text: str, cols: int, byte_at: int) -> str:
         proc = subprocess.run(
             [str(self.binary), "ticker", str(cols), str(byte_at)],
+            input=text.encode(),
+            capture_output=True,
+            check=True,
+        )
+        return proc.stdout.decode()
+
+    def core_ticker(self, text: str, cols: int, byte_at: int) -> str:
+        proc = subprocess.run(
+            [str(self.core_binary), "ticker", str(cols), str(byte_at)],
             input=text.encode(),
             capture_output=True,
             check=True,
@@ -113,6 +135,13 @@ class CaptionWrapTest(unittest.TestCase):
         self.assertEqual(self.ticker(text, 5, 0), "一")
         self.assertEqual(self.ticker(text, 5, len("一".encode())), "一二")
         self.assertEqual(self.ticker(text, 5, len("一二三四五".encode())), "二三四五六")
+
+    def test_cores3_one_line_english_uses_the_same_ticker(self) -> None:
+        text = "ABCDEFGH"
+        self.assertEqual(self.core_ticker(text, 5, 0), "A")
+        self.assertEqual(self.core_ticker(text, 5, 4), "ABCDE")
+        # CoreS3 keeps reached text; LVGL clips the left edge by glyph pixels.
+        self.assertEqual(self.core_ticker(text, 5, 5), "ABCDEF")
 
 
 if __name__ == "__main__":
