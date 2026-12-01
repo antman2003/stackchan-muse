@@ -62,8 +62,10 @@ void muse_wakeword_set_enabled(bool on)
 
 void muse_wakeword_on_audio(const int16_t *pcm, size_t frames)
 {
+    bool session = muse_voice_session_active();
+    bool barge_in = session && muse_voice_barge_in_armed();
     if (!s_tap || !atomic_load(&s_enabled) || atomic_load(&s_handoff)
-        || muse_voice_session_active() || frames != MUSE_AUDIO_CHUNK) {
+        || (session && !barge_in) || frames != MUSE_AUDIO_CHUNK) {
         return;
     }
     size_t bytes = frames * sizeof(*pcm);
@@ -87,6 +89,7 @@ static void wake_task(void *arg)
     for (;;) {
         bool enabled = atomic_load(&s_enabled);
         bool session = muse_voice_session_active();
+        bool barge_in = session && muse_voice_barge_in_armed();
         bool handoff = atomic_load(&s_handoff);
 
         if (session) s_saw_session = true;
@@ -98,7 +101,7 @@ static void wake_task(void *arg)
             reset_listener();
         }
 
-        bool listening = enabled && !session && !handoff;
+        bool listening = enabled && !handoff && (!session || barge_in);
         if (listening != applied) {
             ww_runner_set_listening(s_runner, listening);
             if (!listening) reset_listener();
@@ -123,6 +126,13 @@ static void wake_task(void *arg)
 
         if (before == MUSE_WW_IDLE && after == MUSE_WW_ARMED) {
             atomic_fetch_add(&s_wakes, 1);
+            if (barge_in) {
+                core_idle();
+                ww_runner_reset(s_runner);
+                muse_voice_request_barge_in();
+                ESP_LOGI(TAG, "Hey Muse detected during reply: requested voice barge-in");
+                continue;
+            }
             muse_state_set_asleep(false);
             muse_state_set_caption("HEY MUSE HEARD - SPEAK NOW");
             /* The conversation controller already owns a tested VAD and its
@@ -189,7 +199,7 @@ void muse_wakeword_status(muse_wakeword_status_t *out)
     *out = (muse_wakeword_status_t){
         .enabled = atomic_load(&s_enabled),
         .listening = atomic_load(&s_enabled) && !atomic_load(&s_handoff)
-                     && !muse_voice_session_active(),
+                     && (!muse_voice_session_active() || muse_voice_barge_in_armed()),
         .runner_ok = atomic_load(&s_runner_ok),
         .wakes = atomic_load(&s_wakes),
         .cancels = atomic_load(&s_cancels),

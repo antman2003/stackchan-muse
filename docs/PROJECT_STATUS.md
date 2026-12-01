@@ -4,11 +4,15 @@ Where we are now. Update this file when a milestone starts, blocks, or passes. T
 
 ## Current sprint
 
-Phase 2 complete. Phase 3 was refined from the local reference study on 2026-11-06. P3-M1 through P3-M3 passed; P3-M4 is next.
+Phase 2 complete. Phase 3 was refined from the local reference study on 2026-11-06. P3-M1 through P3-M3 passed; P3-M4/P3-M5 reply interruption is an in-progress combined prototype.
 
 ## Current milestone
 
-**PASSED 2026-11-29**
+**IN PROGRESS 2026-11-29**
+
+P3-M4/P3-M5: Hey Muse during reply playback should cancel the current answer and immediately record the next turn. Code, four source-contract checks, a signed CoreS3 build, final app-only flash verification, a healthy 30-second boot, full-duplex playback/capture entry, and a three-second playback-only no-trigger control passed. A Windows synthetic Hey Muse did not trigger during the reply, so the positive interruption path and audible tail are not runtime-proven. The final playback-window race fix is now flashed. Do not mark either milestone passed or create a Git checkpoint yet.
+
+Previous passed milestone context:
 
 P3-M3 — wake word starts the same session. The local official Hey Muse model hands wake events to the existing Conversation Session Controller; manual start and wake therefore share continuity and timeout ownership. User testing confirmed natural screen blanking and wake, first-turn listening, bilingual replies, and continued conversation. The endpoint tail is 2.0 seconds and the follow-up inactivity window remains 5 seconds. Active-session PWR now requests immediate stop and displays `SESSION ENDED`; the firmware path is built and flashed, with one physical-button confirmation still outstanding. The signed app leaves `0x2f000` bytes (3%) in the 6 MiB slot. App-only flash verification and a 30-second boot observation passed CoreS3, 8 MB PSRAM, audio, Hey Muse, Wi-Fi, VM session, heartbeat, and no-panic checks.
 

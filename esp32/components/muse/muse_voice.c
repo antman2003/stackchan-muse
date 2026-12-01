@@ -107,6 +107,9 @@ static int s_settle;
 static muse_vad_t s_vad;
 static volatile bool s_session;
 static volatile int s_session_request;   /* 1 starts, -1 stops */
+static volatile bool s_barge_in_armed;
+static volatile int64_t s_barge_in_request_us;
+static volatile int64_t s_barge_in_record_us;
 static int s_session_turns;
 static int64_t s_session_window_us;
 static int64_t s_session_deadline_us;
@@ -285,6 +288,11 @@ static bool record(bool barge_in, bool endpointed, bool *no_speech,
 
     size_t n = 0;
     if (barge_in) {
+        int64_t requested_us = __atomic_exchange_n(&s_barge_in_record_us, 0, __ATOMIC_ACQ_REL);
+        if (requested_us) {
+            ESP_LOGI(TAG, "voice barge-in: recording after %.1f ms",
+                     (esp_timer_get_time() - requested_us) / 1000.0);
+        }
         /* Pressed during playback: the queued tail of the reply is still sounding. */
         for (int i = 0; i < SETTLE_CHUNKS; i++) {
             muse_audio_read(s_chunk, MUSE_AUDIO_CHUNK);
@@ -426,6 +434,7 @@ static bool hatch_reply(bool *delivered)
     muse_state_set_mode(MUSE_MODE_THINKING);
     muse_state_set_caption("SENDING VOICE NOTE");   /* until there's a transcript or reply */
     static int16_t buf[MUSE_AUDIO_CHUNK];
+    static int16_t mic[MUSE_AUDIO_CHUNK];
     static const int16_t silence[MUSE_AUDIO_CHUNK];
     char text[96];
     static char page[MUSE_CAPTION_MAX];
@@ -436,6 +445,9 @@ static bool hatch_reply(bool *delivered)
     bool heard_en = false;
     int64_t t0 = esp_timer_get_time();
     *delivered = false;
+    __atomic_store_n(&s_barge_in_armed, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_barge_in_request_us, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_barge_in_record_us, 0, __ATOMIC_RELEASE);
     for (;;) {
         muse_hatch_ev_t ev;
         while ((ev = muse_hatch_turn_event(text, sizeof(text))) != MUSE_HATCH_EV_NONE) {
@@ -466,6 +478,7 @@ static bool hatch_reply(bool *delivered)
                 break;
             case MUSE_HATCH_EV_ERROR:
                 ESP_LOGW(TAG, "muse: %s", text);
+                __atomic_store_n(&s_barge_in_armed, false, __ATOMIC_RELEASE);
                 muse_state_set_level(0);
                 go_idle(*delivered ? REPLY_FAILED_CAPTION : SEND_FAILED_CAPTION);
                 return false;
@@ -475,7 +488,19 @@ static bool hatch_reply(bool *delivered)
         }
         if (got_event(MUSE_PTT_DOWN)) {
             ESP_LOGI(TAG, "reply interrupted");
+            __atomic_store_n(&s_barge_in_armed, false, __ATOMIC_RELEASE);
             muse_latency_finish("cancelled");
+            muse_hatch_turn_cancel();
+            muse_state_set_level(0);
+            return true;
+        }
+        int64_t barge_in_us = __atomic_exchange_n(&s_barge_in_request_us, 0, __ATOMIC_ACQ_REL);
+        if (barge_in_us) {
+            __atomic_store_n(&s_barge_in_armed, false, __ATOMIC_RELEASE);
+            __atomic_store_n(&s_barge_in_record_us, barge_in_us, __ATOMIC_RELEASE);
+            ESP_LOGI(TAG, "voice barge-in: reply cancel after %.1f ms",
+                     (esp_timer_get_time() - barge_in_us) / 1000.0);
+            muse_latency_finish("voice barge-in");
             muse_hatch_turn_cancel();
             muse_state_set_level(0);
             return true;
@@ -486,6 +511,9 @@ static bool hatch_reply(bool *delivered)
             hold = NULL;   /* the reply takes the speaker */
             if (!speaking) {
                 speaking = true;
+                if (session_turn) {
+                    __atomic_store_n(&s_barge_in_armed, true, __ATOMIC_RELEASE);
+                }
                 muse_state_set_mode(MUSE_MODE_SPEAKING);
                 ESP_LOGI(TAG, "reply audio after %.2fs", (esp_timer_get_time() - t0) / 1e6);
             }
@@ -534,6 +562,13 @@ static bool hatch_reply(bool *delivered)
             muse_audio_write(hold + hold_at, chunk);
             hold_at += chunk;
         }
+        if (speaking && __atomic_load_n(&s_barge_in_armed, __ATOMIC_ACQUIRE)) {
+            if (muse_audio_read(mic, MUSE_AUDIO_CHUNK) == ESP_OK) {
+                muse_wakeword_on_audio(mic, MUSE_AUDIO_CHUNK);
+            } else {
+                ESP_LOGW(TAG, "voice barge-in: mic read failed");
+            }
+        }
         /* Start the ticker only once playback advances its clock. */
         if (speaking && muse_hatch_turn_caption(played, page, sizeof(page))) {
             muse_state_set_caption("%s", page);
@@ -544,6 +579,7 @@ static bool hatch_reply(bool *delivered)
             }
         }
     }
+    __atomic_store_n(&s_barge_in_armed, false, __ATOMIC_RELEASE);
     muse_state_set_level(0);
     ESP_LOGI(TAG, "muse reply: %.2fs of audio, %.2fs total", (double)played / MUSE_AUDIO_RATE,
              (esp_timer_get_time() - t0) / 1e6);
@@ -933,6 +969,7 @@ static void session_listen(bool after_reply)
     s_session_deadline_us = s_session_window_us + (int64_t)SESSION_FOLLOWUP_MS * 1000;
     muse_vad_reset(&s_vad);
     muse_state_set_progress(0);
+    __atomic_store_n(&s_barge_in_armed, false, __ATOMIC_RELEASE);
     muse_state_set_level(0);
     muse_state_set_mode(MUSE_MODE_LISTENING);
     muse_state_set_caption("SESSION: LISTENING");
@@ -1207,4 +1244,20 @@ void muse_voice_request_session_stop(void)
 bool muse_voice_session_active(void)
 {
     return __atomic_load_n(&s_session, __ATOMIC_ACQUIRE);
+}
+
+void muse_voice_request_barge_in(void)
+{
+    if (!__atomic_load_n(&s_barge_in_armed, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    int64_t expected = 0;
+    int64_t now = esp_timer_get_time();
+    __atomic_compare_exchange_n(&s_barge_in_request_us, &expected, now, false,
+                                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+
+bool muse_voice_barge_in_armed(void)
+{
+    return __atomic_load_n(&s_barge_in_armed, __ATOMIC_ACQUIRE);
 }

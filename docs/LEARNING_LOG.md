@@ -943,3 +943,45 @@ Whether the physical PWR press stops an active session immediately on the device
 ### Related milestone / decision
 
 P3-M3 PASSED 2026-11-29. P3-M4 manual barge-in is next. No architecture decision changed.
+
+## 2026-11-29 — Hey Muse reply-interruption prototype
+
+Evidence level: SOURCE-CONFIRMED, L0 MEASURED, partial L1 MEASURED, and one unverified acoustic hypothesis.
+
+### Question
+
+Can the existing Hey Muse model become a bounded voice barge-in trigger, and can the agent validate it without relying on a person to press a button?
+
+### What I learned
+
+The wake runner previously received audio only from `idle_capture()`, while `hatch_reply()` wrote speaker PCM and never read the microphone. It also disabled listening whenever a conversation session was active. Merely removing that session check would therefore not create barge-in; playback needs a simultaneous capture path and a separate cancellation request.
+
+CoreS3 source confirms one duplex I2S bus, and the existing loopback test already alternates speaker writes and mic reads while DMA runs both directions. The prototype uses that bounded pattern only after reply PCM starts and only while a session reply is speaking. Captured frames go only to the local Hey Muse runner. They are not uploaded and do not enter ordinary VAD. Thinking and follow-up listening keep their previous ownership.
+
+Wake detection posts a thread-safe request to the voice task. The reply loop cancels the Hatch generation, drains its software PCM queue, cancels Azure synthesis, records cancel latency, and returns through the existing interrupted-reply path. That path waits through the existing 200 ms playback-tail guard before recording a new utterance. Normal completion, errors, manual interruption, and the next listening state all disarm the playback-only detection window. Source review found and fixed a narrow normal-completion race by disarming immediately before leaving the reply loop rather than waiting for `session_listen()`.
+
+Four source-contract checks passed. The first sandboxed Ninja attempt again stopped before a compiler child because ccache could not use its cache; the recorded non-sandbox direct-Ninja path completed in 59.1 seconds. The first signed candidate was app-only flashed at the generated `0x20000` offset: 6,098,944 bytes, write hash verified, hard reset successful. A 30-second boot observation reached CoreS3, 8 MB PSRAM, audio, Hey Muse, Wi-Fi, VM session and continuing heartbeats without panic or reboot. Stable reported PSRAM was about 155 KiB. The app remained `0x5d1000` in a `0x600000` slot, leaving 3%.
+
+During a serial-started session, Windows speech produced a roughly ten-second user note and Muse returned a 771-character answer. The log showed reply audio begin and then `muse_wake: listening on`, proving the simultaneous-I/O path reached the wake runner. Three seconds of reply playback alone did not request barge-in. Two Windows synthetic voices then failed to trigger Hey Muse during playback. An earlier idle attempt with a synthetic voice also did not yield a wake event, so this run does not distinguish model rejection of synthetic speech from playback masking. It cannot validate the positive cancel path.
+
+The acoustic harness initially failed for a separate reason: upstream `monitor.py` accumulates the whole serial capture in memory and prints only when its time window ends, so polling its redirected file cannot observe live milestones. A local untracked streaming capture helper fixed that harness problem. After the playback test, COM3 temporarily disappeared from Windows and the port enumerator returned no devices. It later returned as the same CoreS3. The final race-fixed image, SHA-256 `86ce07530f6fc213008556893ccfbc7a5fbfe4c669ecd19e475e78d7c7539b6f`, was app-only flashed at `0x20000`; all 6,098,944 bytes were written and hash-verified. A final 30-second boot observation reached CoreS3, audio, Hey Muse, Wi-Fi, VM connection and continuing heartbeats with no panic or unexpected reboot. The observed `USB_UART_CHIP_RESET` was the monitor's intentional reset.
+
+### Evidence
+
+`test_muse_voice_barge_in_contract.py` 4/4; two successful signed CoreS3 builds; first-candidate and final app-only flash hash verification; sanitized 30-second boot captures; long-turn log showing reply-time wake listening and no playback-only trigger; unsuccessful synthetic positive stimulus; final CoreS3 reconnection and healthy boot.
+
+### Engineering intuition
+
+A voice trigger and a cancellation mechanism are different layers. First prove when audio is captured, when detection is armed, and how a detected event crosses task boundaries; then separately prove the acoustic classifier can distinguish the user from playback. Synthetic speech is a test stimulus, not automatically a valid stand-in for the trained wake distribution.
+
+### Why it matters to this project
+
+The implementation stays bounded and local and adds no cloud microphone stream or persistent heap allocation. It also exposes the real remaining risk: acoustic detection during playback, not cancellation plumbing. P3-M4/P3-M5 must remain in progress until a positive interruption and audible tail are measured on the final flashed image.
+
+### Open questions
+
+Why COM3 disappeared after the test. Whether a natural nearby Hey Muse triggers during reply playback. The cancel-to-last-write and audible-tail measurements. Whether self-playback remains below the false-trigger limit across multiple voices and volumes. Whether a playback-aware detector or AEC is required if natural speech is masked.
+
+### Related milestone / decision
+
+P3-M4/P3-M5 combined prototype, IN PROGRESS. No architecture decision changed and no Git checkpoint was created.

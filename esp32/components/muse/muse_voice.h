@@ -35,6 +35,11 @@ void muse_voice_request_session_start(void);
 void muse_voice_request_session_stop(void);
 bool muse_voice_session_active(void);
 
+/* During reply playback, the wake-word task can request the same cancel and
+ * immediate new-recording path as a manual press. */
+void muse_voice_request_barge_in(void);
+bool muse_voice_barge_in_armed(void);
+
 /* While on (settings' Sound page), idle mic audio feeds muse_voice_monitor_db(). */
 void muse_voice_set_monitor(bool on);
 /* Smoothed mic level in dBFS (fast attack, slow release). */
